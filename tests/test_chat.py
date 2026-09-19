@@ -1,10 +1,13 @@
-"""Ask agent (SPEC 8.4, 10.1 C1-C6). The LLM is a fake that returns set replies in order."""
+"""Ask agent and /api/chat (SPEC 8.4, 10.1 C1-C9). The LLM is a fake that returns set replies in order."""
 import asyncio
 import json
 
+import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from app import chat, db, llm
+from app.main import app
 
 PROFILE = {"status": "재학", "semesters": 5, "major": "경영학부", "gpa": 3.52, "interests": ["장학"],
            "langs": {"TOEIC": "850"}, "history": {"외국인 유학생": False}}
@@ -49,8 +52,8 @@ def student(conn):
     return conn.execute("SELECT * FROM student WHERE id = 's1'").fetchone()
 
 
-def run(conn, monkeypatch, replies, question="교환학생 공지 있어?"):
-    """Run one question against replies (dicts become JSON). Returns (events, messages per call)."""
+def fake_llm(monkeypatch, replies):
+    """llm.chat returns replies in order (dicts become JSON). Returns the messages of each call."""
     calls = []
 
     async def fake(messages):
@@ -59,10 +62,17 @@ def run(conn, monkeypatch, replies, question="교환학생 공지 있어?"):
         return {"text": r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)}
 
     monkeypatch.setattr(llm, "chat", fake)
+    return calls
 
-    async def collect():
-        return [e async for e in chat.run(conn, student(conn), question)]
-    return asyncio.run(collect()), calls
+
+async def collect(conn, question):
+    return [e async for e in chat.run(conn, student(conn), question)]
+
+
+def run(conn, monkeypatch, replies, question="교환학생 공지 있어?"):
+    """Run one question against replies. Returns (events, messages per call)."""
+    calls = fake_llm(monkeypatch, replies)
+    return asyncio.run(collect(conn, question)), calls
 
 
 def tool(name, **args):
@@ -176,3 +186,102 @@ def test_messages_keep_the_question_alone_in_user(conn, monkeypatch):
     assert calls[0][1]["content"] == "교환학생 공지 있어?"
     assert calls[1][:2] == calls[0][:2]  # results never go into the first system message
     assert '"key": "hq:1"' in calls[1][2]["content"] and chat.NEXT in calls[1][2]["content"]
+
+
+# --- T14: POST /api/chat and the outside-user limits (SPEC 8.4, 10.1 C7-C9) ---
+
+H = {"X-Student-Id": "s1"}
+
+
+@pytest.fixture
+def client(conn, monkeypatch):
+    monkeypatch.setattr(chat, "recent", {})
+    return TestClient(app)
+
+
+def post(client, message="교환학생 공지 있어?"):
+    r = client.post("/api/chat", json={"message": message}, headers=H)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
+    return [json.loads(line) for line in r.text.splitlines()]
+
+
+def test_chat_streams_steps_then_the_answer(client, monkeypatch):
+    fake_llm(monkeypatch, [tool("search_notices", query="교환학생"), said(refs=["hq:1"])])
+    step, ans = post(client)
+    assert step["type"] == "step" and step["detail"] == "카드 3건"
+    assert ans["type"] == "answer" and ans["refs"][0]["key"] == "hq:1" and "rows" in ans["refs"][0]
+
+
+@pytest.mark.parametrize("body, status", [({"message": "가" * 301}, 422), ({"message": " \n "}, 422),
+                                          ({"message": 3}, 422), ({}, 422), ({"message": "가" * 300}, 200)])
+def test_message_is_a_string_of_1_to_300_characters(client, monkeypatch, body, status):
+    fake_llm(monkeypatch, [said()])
+    assert client.post("/api/chat", json=body, headers=H).status_code == status
+
+
+def test_chat_needs_a_student(client):
+    assert client.post("/api/chat", json={"message": "안녕"}).status_code == 401
+
+
+def test_no_llm_key_is_one_error_event(client):  # conftest empties the key
+    assert post(client) == [chat.ERROR]
+
+
+@pytest.mark.parametrize("line", ["data: {not json", 'data: {"event": "tokens_input", "max_input": 32768}'])
+def test_c7_unreadable_gateway_line_is_one_error_event(client, monkeypatch, line):
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=f"{line}\n\ndata: [DONE]\n\n"))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+    monkeypatch.setenv("LLM_BASE_URL", "https://llmx.test")
+    monkeypatch.setenv("LLM_API_KEY", "k")
+    assert post(client) == [chat.ERROR]
+
+
+@pytest.mark.parametrize("error", [RuntimeError("error event"), httpx.ConnectError("down"), ZeroDivisionError()])
+def test_any_failure_is_one_error_event(client, monkeypatch, error):
+    async def broken(messages):
+        raise error
+    monkeypatch.setattr(llm, "chat", broken)
+    assert post(client) == [chat.ERROR]
+
+
+def test_timeout_keeps_the_steps_sent_then_errors(client, monkeypatch):
+    monkeypatch.setattr(chat, "TIMEOUT", 0.2)
+    n = []
+
+    async def slow_second(messages):
+        n.append(1)
+        if len(n) == 2:
+            await asyncio.sleep(5)
+        return {"text": json.dumps(tool("get_profile"))}
+    monkeypatch.setattr(llm, "chat", slow_second)
+    events = post(client)
+    assert [e["type"] for e in events] == ["step", "error"] and events[1] == chat.ERROR
+
+
+def test_c8_at_most_three_llm_calls_at_once(conn, monkeypatch):
+    load = {"now": 0, "max": 0}
+
+    async def slow(messages):
+        load["now"] += 1
+        load["max"] = max(load["max"], load["now"])
+        await asyncio.sleep(0.05)
+        load["now"] -= 1
+        return {"text": json.dumps(said())}
+    monkeypatch.setattr(llm, "chat", slow)
+
+    async def four():
+        monkeypatch.setattr(chat, "llm_slots", asyncio.Semaphore(3))
+        return await asyncio.gather(*(collect(conn, f"질문 {i}") for i in range(4)))
+    results = asyncio.run(four())
+    assert load["max"] == 3
+    assert [r[-1]["text"] for r in results] == ["있어요."] * 4  # the fourth waited, then answered
+
+
+def test_c9_sixth_question_in_a_minute_waits_for_the_window(client, monkeypatch):
+    calls = fake_llm(monkeypatch, [said() for _ in range(6)])
+    for _ in range(5):
+        assert post(client)[-1]["type"] == "answer"
+    assert post(client) == [chat.ERROR] and len(calls) == 5  # no LLM call
+    chat.recent["s1"] = [t - 61 for t in chat.recent["s1"]]  # 61 s later
+    assert post(client)[-1]["type"] == "answer" and len(calls) == 6

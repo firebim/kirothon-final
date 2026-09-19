@@ -252,3 +252,7 @@ def ask(field: str | None = None, s=Depends(student), conn=Depends(get_conn)):
         return judge.ask(visible(conn, s), json.loads(s["profile"]), field)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+
+
+from app import chat  # noqa: E402  app.chat imports this module, so it comes last
+app.include_router(chat.router)
