@@ -1,9 +1,11 @@
 # LLM endpoint and API key.
 .env
 
-# The submission repo does not carry data (SPEC section 12): the prepared DB and the
-# crawl live only on disk and on the server.
-data/
+# This private repo carries data/ so another PC gets it in one clone (SPEC 12: the
+# submission repo never does). Attachments and installed libraries stay out.
+data/prep/att/
+data/prep/lib/
+data/backup/
 
 __pycache__/
 .venv/
