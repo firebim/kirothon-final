@@ -419,8 +419,8 @@ CREATE TABLE meta (
 - `interests`: 9종 안
 - `income_bracket` 0~10, `admission_year` 2000~2026, `grad_year` 2026~2029, `credits_last`·`credits_total` 0 이상
 - `history`: 합친 결과가 키 100개 이하, 값은 true·false·null. flag 이름은 카드에 없는 것이어도 받는다(50자 이하)
-- 숫자 키는 모두 null(모름)을 받는다.
-- 숫자 키의 구간 값: min ≤ max, 키는 `min`, `max`만, 양 끝은 그 키의 범위 안이거나 null
+- 숫자 키는 모두 null(모름)을 받는다. 숫자가 아닌 키(`status`, `grad_term`, `major`, `interests`, `langs`, `history`)는 null도 422다.
+- 숫자 키의 구간 값: min ≤ max, 키는 `min`, `max` 둘 다 있고 그 밖의 키는 없다, 양 끝은 그 키의 범위 안이거나 null
 - 6.4 표에 없는 키(UI (1)의 `lang_type`, `lang_score` 포함), 6.4 목록 밖의 `status`·`grad_term` 값, 타입이 틀린 값(숫자 자리에 문자열, bool, NaN)은 422다. `semesters`, `topik`은 구간 없이 정수만 받는다.
 
 ## 8. 모듈별 요구사항
@@ -532,7 +532,7 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 - 판정은 요청마다 `judge`를 부른다. 카드는 수백 건이라 캐시하지 않는다.
 - `POST /api/plan/{key}`는 서버에서도 판정해서, 지원 불가면 409를 돌려준다.
 - `eligible_count`는 목록 기준 `eligible` 카드 수다.
-- **상세의 `alt`:** 그 카드의 `rows`에 `fail`이 있을 때만 고른다. 후보는 목록에 보이는 다른 카드 중 `eligible`인 것이다. 같은 분야 중 `apply_end`가 가장 이른 것, 없으면 조건이 없거나 `none`뿐인 카드 중 `apply_end`가 가장 이른 것, 그것도 없으면 null이다(시안의 대안 고르기).
+- **상세의 `alt`:** 그 카드의 `rows`에 `fail`이 있을 때만 고른다. 후보는 목록에 보이는 다른 카드 중 `eligible`인 것이다. 같은 분야 중 `apply_end`가 가장 이른 것, 없으면 조건이 없거나 `none`뿐인 카드 중 `apply_end`가 가장 이른 것, 그것도 없으면 null이다(시안의 대안 고르기). 마감이 같으면 `key` 오름차순으로 앞의 것이다.
 - `/`는 `static/index.html`을 서빙한다.
 
 ### 8.3 `web` (1등급)
