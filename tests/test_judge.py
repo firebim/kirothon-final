@@ -45,15 +45,16 @@ CASES = [
     ("J5 low", GPA_LAST, {"gpa_last": {"min": 2.0, "max": 2.49}}, {"have": "2.0 ~ 2.49"}),
     ("J5 one", GPA_LAST, {"gpa_last": 3.52}, {"have": "3.52"}),
     ("J6", LANG, {"langs": {}},
-     {"status": "missing", "have": "", "field": "langs",
-      "ask": "TOEIC이나 IELTS 성적 갖고 계신가요?"}),
+     {"status": "missing", "have": "", "field": "langs", "gap": "어학 정보 필요",
+      "tip": "입력하지 않음", "ask": "TOEIC이나 IELTS 성적 갖고 계신가요?"}),
     ("J12 pass", LANG, {"langs": {"TOEIC": "700", "IELTS": "6.5"}},
      {"status": "pass", "chip": "IELTS 6.0 이상", "have": "IELTS 6.5",
       "tip": "내 어학 성적 IELTS 6.5"}),
     ("J12 fail", LANG, {"langs": {"TOEIC": "700"}},
      {"status": "fail", "gap": "TOEIC 800 필요", "tip": "TOEIC 800 이상 / IELTS 6.0 이상"}),
     ("J12 other test", LANG, {"langs": {"OPIc": "IH"}},
-     {"status": "missing", "field": None, "ask": None, "gap": "TOEIC 등 어학 기준 확인 필요",
+     {"status": "missing", "field": None, "ask": None, "have": "OPIc IH",
+      "gap": "TOEIC 등 어학 기준 확인 필요",
       "tip": "TOEIC 800 이상 / IELTS 6.0 이상"}),
     ("J13 gpa 3.0", GPA, FOREIGN,
      {"status": "pending", "gap": "유학생 학점 기준은 별도 확인이 필요해요", "field": None,
@@ -130,6 +131,22 @@ CASES = [
      {"status": "fail", "have": "6분위"}),
     ("income range straddle", INCOME, {"income_bracket": {"min": 4, "max": 6}},
      {"status": "missing", "field": "income_bracket"}),
+    # range ends sitting on the threshold
+    ("gpa range max on threshold", GPA_LAST, {"gpa_last": {"min": 3.0, "max": 3.5}},
+     {"status": "missing", "field": "gpa_last"}),
+    ("gpa range min on threshold", GPA_LAST, {"gpa_last": {"min": 3.5, "max": 3.79}},
+     {"status": "pass"}),
+    ("income range across max", cond("income", {"max": 6}), {"income_bracket": {"min": 5, "max": 7}},
+     {"status": "missing", "field": "income_bracket"}),
+    ("income range min on max", cond("income", {"max": 6}), {"income_bracket": {"min": 6, "max": 7}},
+     {"status": "missing", "field": "income_bracket"}),
+    ("income range max on max", cond("income", {"max": 6}), {"income_bracket": {"min": 5, "max": 6}},
+     {"status": "pass"}),
+    # a null range end is the key's own end (SPEC 6.4)
+    ("J20 admission open top inside the key", cond("admission_year", {"min": 2023, "max": 2026}),
+     {"admission_year": {"min": 2023, "max": None}}, {"status": "pass", "have": "2023년 이상"}),
+    ("admission open bottom inside the key", cond("admission_year", {"min": 2000, "max": 2020}),
+     {"admission_year": {"min": None, "max": 2020}}, {"status": "pass"}),
     ("admission pass", ADMIT, {"admission_year": 2024}, {"status": "pass", "have": "2024년"}),
     ("admission fail", ADMIT, {"admission_year": 2022}, {"status": "fail"}),
     ("admission missing", ADMIT, {},
@@ -269,6 +286,25 @@ ASKS = [
     ("field history", [card(hist("A"), hist("B"))], {}, "history:B",
      {"field": "history:B", "choices": YES_NO}),
     ("field nobody misses", [card(GL)], {"gpa_last": 3.9}, "gpa_last", None),
+    ("unlock counts cards, not rows",
+     [card(need("gpa", min=3.0, scope="last"), need("gpa", min=3.5, scope="last"))], {}, None,
+     {"field": "gpa_last", "unlock": 1,
+      "choices": [{"label": "3.5 이상", "value": {"min": 3.5, "max": None}},
+                  {"label": "3.0 ~ 3.5", "value": {"min": 3.0, "max": 3.49}},
+                  {"label": "3.0 미만", "value": {"min": None, "max": 2.99}}]}),
+    # SPEC 8.1 되묻기 3: cuts outside the key's ends are dropped
+    ("J20 admission max at the key's top", [card(need("admission_year", min=2023, max=2026))], {}, None,
+     {"field": "admission_year", "unlock": 1,
+      "choices": [{"label": "2023년 이상", "value": {"min": 2023, "max": None}},
+                  {"label": "2023년 미만", "value": {"min": None, "max": 2022}}]}),
+    ("J20 income max at the key's top still counts", [card(need("income", max=10)), card(INC5)], {}, None,
+     {"field": "income_bracket", "unlock": 2,
+      "choices": [{"label": "6분위 이상", "value": {"min": 6, "max": None}},
+                  {"label": "6분위 미만", "value": {"min": None, "max": 5}}]}),
+    ("no cut left: not asked", [card(need("income", max=10)), card(hist("A"))], {}, None,
+     {"field": "history:A"}),
+    ("J20 no cut left: field is null", [card(need("income", max=10))], {}, "income_bracket", None),
+    ("no cut left: gpa min 0", [card(need("gpa", min=0, scope="last"))], {}, None, None),
 ]
 
 
@@ -288,6 +324,29 @@ def test_ask(cards, profile, field, expected):
 def test_ask_field_without_template(field):
     with pytest.raises(ValueError):
         ask([card(GL)], {}, field)
+
+
+ODD_LIMITS = [
+    [card(need("admission_year", min=2023, max=2026))],
+    [card(need("admission_year", min=2000, max=2020))],
+    [card(need("income", max=10)), card(INC5), card(INC6)],
+    [card(need("income", max=0))],
+    [card(need("credits", min=0, scope="total")), card(need("credits", min=60, scope="total"))],
+    [card(need("gpa", min=4.5, scope="last")), card(need("gpa", min=0, scope="last"))],
+]
+
+
+@pytest.mark.parametrize("cards", ODD_LIMITS)
+def test_every_choice_is_valid_and_settles_its_rows(cards):
+    """J20, SPEC 8.1 되묻기 3-4: each choice passes the SPEC 7 PATCH rules and decides every row."""
+    from app.main import check_profile
+    got = ask(cards, {})
+    for choice in got["choices"]:
+        check_profile({got["field"]: choice["value"]})  # raises on a 422 value
+        for c in cards:
+            for x in c["conditions"]:
+                row = judge_condition(x, {got["field"]: choice["value"]})
+                assert row["status"] in ("pass", "fail"), (choice, x)
 
 
 def test_J11_overrides_leave_the_profile_alone():
