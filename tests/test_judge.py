@@ -1,9 +1,10 @@
 """SPEC 8.1 judgment. Expected values come from SPEC 10.1 (J lines) and 8.1, not from the code."""
+import copy
 import json
 
 import pytest
 
-from app.judge import judge_card, judge_condition
+from app.judge import alerts, ask, judge_card, judge_condition, with_overrides
 
 ROW_KEYS = ["type", "label", "need", "status", "have", "gap", "chip", "tip", "field", "ask"]
 
@@ -203,3 +204,121 @@ def test_card(conds, eligible, gap, grp):
     result = judge_card({"conditions": json.dumps(conds, ensure_ascii=False)}, P)
     assert (result["eligible"], result["gap"], group(result)) == (eligible, gap, grp)
     assert len(result["rows"]) == len(conds)
+
+
+def card(*conds, key="k", title="공지", apply_end="2026-03-30"):
+    return {"notice_key": key, "title": title, "apply_end": apply_end, "conditions": list(conds)}
+
+
+def hist(flag):
+    return cond("history", {"flag": flag, "must": False}, flag, "없음")
+
+
+def need(type_, **params):
+    return cond(type_, params)
+
+
+YES_NO = [{"label": "예", "value": True}, {"label": "아니오", "value": False}]
+INC5, INC6 = need("income", max=5), need("income", max=6)
+GL = need("gpa", min=3.0, scope="last")
+ADM = need("admission_year", min=2024, max=None)
+
+ASKS = [
+    # SPEC 10.1 J lines
+    ("J7 A then B", [card(hist("A"), hist("B"))], {}, None, {"field": "history:A", "choices": YES_NO}),
+    ("J7 B then A", [card(hist("B"), hist("A"))], {}, None, {"field": "history:B", "choices": YES_NO}),
+    ("J8 count first", [card(hist("X")), card(hist("X")), card(GL)], {}, None,
+     {"field": "history:X", "unlock": 2}),
+    ("J9 income vs gpa_last", [card(INC5), card(GL)], {}, None, {"field": "gpa_last"}),
+    ("J9 history vs admission", [card(hist("X")), card(ADM)], {}, None, {"field": "admission_year"}),
+    ("J10", [card(need("credits", min=12, scope="last")), card(need("credits", min=15, scope="last"))],
+     {"credits_last": {"min": 10, "max": 14}}, None,
+     {"field": "credits_last", "unlock": 1,
+      "choices": [{"label": "12학점 이상", "value": {"min": 12, "max": 14}},
+                  {"label": "12학점 미만", "value": {"min": 10, "max": 11}}]}),
+    ("J19", [card(INC5), card(INC6)], {"income_bracket": None}, None,
+     {"field": "income_bracket", "question": "소득 분위가 어느 구간인가요?", "unlock": 2,
+      "choices": [{"label": "7분위 이상", "value": {"min": 7, "max": None}},
+                  {"label": "6분위", "value": {"min": 6, "max": 6}},
+                  {"label": "6분위 미만", "value": {"min": None, "max": 5}}]}),
+
+    # SPEC 7 ask-back card example and the other 8.1 rules
+    ("SPEC 7 example", [card(need("gpa", min=3.8, scope="last")), card(need("gpa", min=3.5, scope="last"))],
+     {}, None,
+     {"field": "gpa_last", "question": "직전 학기 평점이 어느 구간인가요?", "unlock": 2,
+      "choices": [{"label": "3.8 이상", "value": {"min": 3.8, "max": None}},
+                  {"label": "3.5 ~ 3.8", "value": {"min": 3.5, "max": 3.79}},
+                  {"label": "3.5 미만", "value": {"min": None, "max": 3.49}}]}),
+    ("credits_last before credits_total",
+     [card(need("credits", min=60, scope="total")), card(need("credits", min=12, scope="last"))],
+     {}, None, {"field": "credits_last", "question": "직전 학기에 몇 학점을 이수했나요?"}),
+    ("admission year choices", [card(ADM)], {}, None,
+     {"question": "입학 연도가 언제인가요?",
+      "choices": [{"label": "2024년 이상", "value": {"min": 2024, "max": None}},
+                  {"label": "2024년 미만", "value": {"min": None, "max": 2023}}]}),
+    ("history question", [card(hist("교내장학 수혜"))], {}, None,
+     {"question": "'교내장학 수혜'에 해당하나요?", "unlock": 1}),
+    ("card with a fail is skipped", [card(GL, MAJOR)], {"major": "경영학부"}, None, None),
+    ("onboarding keys are not asked", [card(GPA), card(MAJOR), card(hist("외국인 유학생"))], {}, None,
+     None),
+    ("nothing pending", [card(SEM4), card(UNRES)], {"semesters": 4}, None, None),
+    ("field keeps the fail card", [card(GL, MAJOR)], {"major": "경영학부"}, "gpa_last",
+     {"field": "gpa_last", "unlock": 1}),
+    ("field beats the count", [card(INC5), card(INC5), card(GL)], {}, "gpa_last",
+     {"field": "gpa_last", "unlock": 1}),
+    ("field history", [card(hist("A"), hist("B"))], {}, "history:B",
+     {"field": "history:B", "choices": YES_NO}),
+    ("field nobody misses", [card(GL)], {"gpa_last": 3.9}, "gpa_last", None),
+]
+
+
+@pytest.mark.parametrize("cards, profile, field, expected", [a[1:] for a in ASKS],
+                         ids=[a[0] for a in ASKS])
+def test_ask(cards, profile, field, expected):
+    got = ask(cards, profile, field)
+    if expected is None:
+        assert got is None
+    else:
+        assert list(got) == ["field", "question", "unlock", "choices"]
+        assert {k: got[k] for k in expected} == expected
+
+
+@pytest.mark.parametrize("field", ["gpa", "langs", "major", "topik", "history:외국인 유학생",
+                                   "history:", "없는키"])
+def test_ask_field_without_template(field):
+    with pytest.raises(ValueError):
+        ask([card(GL)], {}, field)
+
+
+def test_J11_overrides_leave_the_profile_alone():
+    profile = {"gpa": 3.52, "langs": {"TOEIC": "850"}, "history": {"A": True}}
+    before = copy.deepcopy(profile)
+    merged = with_overrides(profile, {"gpa": 2.8, "langs": {"OPIc": "IM2"}, "history": {"B": False}})
+    assert judge_card(card(GPA), merged)["eligible"] is False
+    assert profile == before
+    assert merged["history"] == {"A": True, "B": False}  # merged key by key, like PATCH
+    assert merged["langs"] == {"OPIc": "IM2"}  # replaced whole, like PATCH
+
+
+TODAY = "2026-03-16"
+
+
+def test_alerts_all_three_in_order():
+    new = card(SEM4, key="n", title="새 장학금")
+    plan = [card(key="p1", title="현장실습", apply_end="2026-03-19"), card(key="p2", apply_end="2026-03-30")]
+    tasks = [{"notice_key": "p2", "title": "성적증명서 발급", "due": TODAY, "done": False}]
+    assert alerts({"semesters": 5}, TODAY, [new], plan, tasks) == [
+        {"kind": "new", "title": "새 기회를 찾았어요", "body": "새 장학금 · 내 조건으로 지원할 수 있어요",
+         "notice_key": "n"},
+        {"kind": "deadline", "title": "현장실습 마감이 3일 남았어요", "body": "", "notice_key": "p1"},
+        {"kind": "today", "title": "오늘 할 일", "body": "성적증명서 발급", "notice_key": "p2"},
+    ]
+
+
+def test_alerts_only_when_they_apply():
+    new = card(SEM4, key="n")  # not eligible for a 2-semester student
+    plan = [card(key="p1", apply_end="2026-03-18"), card(key="p2", apply_end="2026-03-20")]
+    tasks = [{"notice_key": "p1", "title": "done already", "due": TODAY, "done": True},
+             {"notice_key": "p1", "title": "tomorrow", "due": "2026-03-17", "done": False},
+             {"notice_key": "x", "title": "not in the plan", "due": TODAY, "done": False}]
+    assert alerts({"semesters": 2}, TODAY, [new], plan, tasks) == []
