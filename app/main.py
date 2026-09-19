@@ -329,3 +329,5 @@ def reveal_new(s=Depends(student), conn=Depends(get_conn)):
 
 from app import chat  # noqa: E402  app.chat imports this module, so it comes last
 app.include_router(chat.router)
+from app import admin  # noqa: E402  app.admin imports this module too, so it comes last
+app.include_router(admin.router)
