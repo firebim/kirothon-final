@@ -171,17 +171,17 @@ def test_alt_none_when_no_candidate(conn, client):
 def test_detail_planned_tasks_and_posted_date(conn, client, cards):
     h, other = new_student(client), new_student(client)
     sid = h["X-Student-Id"]
-    conn.execute("INSERT INTO task_template VALUES (11, 'a:1', 2, '신청서 제출', '2026-03-20')")
-    conn.execute("INSERT INTO task_template VALUES (10, 'a:1', 1, '성적증명서 발급', '2026-03-18')")
-    conn.execute("INSERT INTO task_done VALUES (?, 10)", (sid,))
+    conn.execute("INSERT INTO task_template VALUES (10, 'a:1', 2, '신청서 제출', '2026-03-20')")
+    conn.execute("INSERT INTO task_template VALUES (11, 'a:1', 1, '성적증명서 발급', '2026-03-18')")
+    conn.execute("INSERT INTO task_done VALUES (?, 11)", (sid,))
     conn.execute("INSERT INTO plan VALUES (?, 'a:1', '2026-03-16T09:00:00')", (sid,))
     conn.execute("UPDATE notice SET posted_date = '2026-03-05' WHERE key = 'a:1'")
     conn.commit()
     d = client.get("/api/notices/a:1", headers=h).json()
     assert d["planned"] is True
     assert d["posted_date"] == "2026-03-05"            # A13: notice.posted_date, not apply_start
-    assert d["tasks"] == [{"id": 10, "title": "성적증명서 발급", "due": "2026-03-18", "done": True},
-                          {"id": 11, "title": "신청서 제출", "due": "2026-03-20", "done": False}]
+    assert d["tasks"] == [{"id": 11, "title": "성적증명서 발급", "due": "2026-03-18", "done": True},   # ord, not id
+                          {"id": 10, "title": "신청서 제출", "due": "2026-03-20", "done": False}]
     o = client.get("/api/notices/a:1", headers=other).json()
     assert o["planned"] is False and [t["done"] for t in o["tasks"]] == [False, False]
 
@@ -225,7 +225,9 @@ def test_history_limit_after_merge(client):
 
 def test_nan_is_422(client):
     h = new_student(client, None)
-    for body in ['{"gpa": NaN}', '{"gpa_last": Infinity}', '{"credits_total": Infinity}']:  # A4
+    huge = 10 ** 400  # math.isfinite() overflowed on this and gave 500
+    for body in ['{"gpa": NaN}', '{"gpa_last": Infinity}', '{"credits_total": Infinity}',  # A4
+                 f'{{"gpa": {huge}}}', f'{{"credits_total": {huge}}}']:
         r = client.put("/api/me", content=body, headers=h | {"Content-Type": "application/json"})
         assert r.status_code == 422
 
@@ -239,6 +241,9 @@ def test_nan_is_422(client):
     {"gpa_last": {"min": 3.8, "max": 3.5}}, {"gpa_last": {"min": 3.5}}, {"gpa_last": {"min": 3.5, "max": 5.0}},
     {"gpa_last": {"min": 3.5, "max": None, "x": 1}}, {"income_bracket": 11}, {"income_bracket": {"min": 7, "max": 11}},
     {"admission_year": 1999}, {"admission_year": 2027}, {"grad_year": 2030}, {"credits_last": -1},
+    {"income_bracket": 5.5}, {"income_bracket": 5.0}, {"admission_year": 2024.5}, {"grad_year": 2027.5},
+    {"credits_last": 12.5}, {"credits_total": 130.0}, {"income_bracket": {"min": 5.5, "max": None}},
+    {"admission_year": {"min": 2024, "max": 2025.5}}, {"credits_last": 31}, {"credits_total": 251},
     {"status": "재학생"}, {"status": None}, {"grad_term": "3월"}, {"major": ""}, {"major": "가" * 51}, {"major": 3},
     {"interests": ["없는 분야"]}, {"interests": "장학"}, {"langs": {"TOEIC": 850}}, {"langs": {"TOPIK": "4"}},
     {"langs": {"IELTS": "9.5"}}, {"langs": {"TOEFL iBT": "121"}}, {"langs": {"TOEIC Speaking": "201"}},
@@ -256,6 +261,7 @@ def test_invalid_profile_422(client, patch):
 @pytest.mark.parametrize("patch", [
     {"gpa": None}, {"gpa_last": {"min": 3.8, "max": None}}, {"gpa_last": {"min": None, "max": 3.49}},
     {"income_bracket": {"min": 6, "max": 6}}, {"credits_total": 130}, {"admission_year": 2026}, {"topik": 0},
+    {"credits_last": {"min": 12, "max": 14}}, {"credits_last": 30}, {"credits_total": 250}, {"gpa": 4},
     {"semesters": 0}, {"status": "졸업예정", "grad_year": 2027, "grad_term": "2월"},
     {"langs": {"TOEIC": "850", "TOEFL iBT": "85", "IELTS": "6.5", "TOEIC Speaking": "150", "OPIc": "IH"}},
     {"langs": {}}, {"history": {"외국인 유학생": True, "교내장학 수혜": None}},
@@ -422,13 +428,12 @@ def test_plan_empty_profile_409(client, cards):
     assert client.post("/api/plan/a:6", headers=h).status_code == 204          # no conditions
 
 
-def test_plan_by_deadline(conn, client):
-    add_card(conn, "p:1", apply_end="2026-03-30")
-    add_card(conn, "p:2", apply_end="2026-03-19")
+def test_plan_by_deadline(client, cards):
     h = new_student(client)
-    client.post("/api/plan/p:1", headers=h)
-    client.post("/api/plan/p:2", headers=h)
-    assert [d["key"] for d in client.get("/api/plan", headers=h).json()["items"]] == ["p:2", "p:1"]  # A6
+    client.post("/api/reveal-new", headers=h)                   # a:5 (3/30) now leads the list as NEW
+    for key in ["a:5", "a:6"]:
+        assert client.post(f"/api/plan/{key}", headers=h).status_code == 204
+    assert [d["key"] for d in client.get("/api/plan", headers=h).json()["items"]] == ["a:6", "a:5"]  # A6
 
 
 def test_reveal_new_once_and_only_for_that_student(client, cards):
@@ -464,3 +469,45 @@ def test_no_new_alert_when_not_eligible(conn, client):
     h = new_student(client)
     assert client.post("/api/reveal-new", headers=h).json()["items"][0]["eligible"] is False
     assert client.get("/api/alerts", headers=h).json() == []
+
+
+# --- Checkpoint 1 test review ---
+
+def test_delete_plan_only_removes_the_callers_row(client, cards):
+    h, other = new_student(client), new_student(client)
+    for s in (h, other):
+        assert client.post("/api/plan/a:1", headers=s).status_code == 204
+    assert client.delete("/api/plan/a:1", headers=h).status_code == 204
+    assert client.get("/api/plan", headers=h).json() == {"items": []}
+    assert [d["key"] for d in client.get("/api/plan", headers=other).json()["items"]] == ["a:1"]
+
+
+def test_plan_pending_only_card_409(conn, client):
+    add_card(conn, "u:1", [cond("unresolved", {"reason": "못 찾음"}, "지원 자격", "확인 중")])
+    h = new_student(client)
+    assert client.get("/api/notices/u:1", headers=h).json()["rows"][0]["status"] == "pending"
+    assert client.post("/api/plan/u:1", headers=h).status_code == 409   # A5, 8.1: pending is not eligible
+
+
+def test_alt_candidates(conn, client):
+    add_card(conn, "x:1", [SW], "국제교류", "2026-03-25")       # fail; no eligible card in 국제교류
+    add_card(conn, "x:2", [GPA3], "장학", "2026-03-16")          # eligible but has conditions: not a free card
+    add_card(conn, "x:3", [], "창업", "2026-03-19")              # no conditions
+    add_card(conn, "x:4", [NONE], "학사·전공", "2026-03-18")     # only `none`: the earliest free card
+    add_card(conn, "y:1", [SW], "교내활동", "2026-03-25")        # fail
+    add_card(conn, "y:3", [GPA3], "교내활동", "2026-03-20")      # same category, same deadline
+    add_card(conn, "y:2", [GPA3], "교내활동", "2026-03-20")
+    h = new_student(client)
+    assert client.get("/api/notices/x:1", headers=h).json()["alt"]["key"] == "x:4"   # A9
+    assert client.get("/api/notices/y:1", headers=h).json()["alt"]["key"] == "y:2"   # 8.2: smaller key on a tie
+
+
+def test_today_alerts_by_key_then_task_order(conn, client, cards):
+    add_task(conn, 30, "a:8", "추천서 받기", "2026-03-16", 1)
+    add_task(conn, 31, "a:6", "신청서 제출", "2026-03-16", 2)
+    add_task(conn, 32, "a:6", "성적증명서 발급", "2026-03-16", 1)
+    h = new_student(client)
+    for key in ["a:8", "a:6"]:
+        assert client.post(f"/api/plan/{key}", headers=h).status_code == 204
+    assert [(a["kind"], a["body"], a["notice_key"]) for a in client.get("/api/alerts", headers=h).json()] == [
+        ("today", "성적증명서 발급", "a:6"), ("today", "신청서 제출", "a:6"), ("today", "추천서 받기", "a:8")]

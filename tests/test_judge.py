@@ -381,3 +381,8 @@ def test_alerts_only_when_they_apply():
              {"notice_key": "p1", "title": "tomorrow", "due": "2026-03-17", "done": False},
              {"notice_key": "x", "title": "not in the plan", "due": TODAY, "done": False}]
     assert alerts({"semesters": 2}, TODAY, [new], plan, tasks) == []
+
+
+def test_limits_match_the_profile_validation():
+    from app.main import NUMBERS
+    assert judge.LIMITS == {k: NUMBERS[k] for k in judge.LIMITS}

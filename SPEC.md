@@ -309,7 +309,7 @@ CREATE TABLE meta (
 | `admission_year` | 2000~2026 | 되묻기, 대화 (학번 대신 받는다) |
 | `history` | `{"교내장학 수혜": false}`. `외국인 유학생`은 온보딩의 신분이 채운다(내국인 false, 유학생 true) | 온보딩 (신분), 되묻기, 대화 |
 
-- **숫자 키 값의 형식:** 숫자, 구간 `{"min": a, "max": b}`(양 끝 포함, 한쪽은 null 가능), null(모름) 중 하나다. 구간은 되묻기 답에서만 생긴다. `semesters`, `topik`은 정수만 받는다.
+- **숫자 키 값의 형식:** 숫자, 구간 `{"min": a, "max": b}`(양 끝 포함, 한쪽은 null 가능), null(모름) 중 하나다. 구간은 되묻기 답에서만 생긴다. `gpa`, `gpa_last` 말고는 정수만 받고(구간 끝도), `semesters`, `topik`은 구간도 받지 않는다.
 - **구간의 null 끝:** 판정에서는 그 키의 범위 끝(7절 학생 정보 검증)으로 본다. "7분위 이상" {7, null}은 7~10분위, "2023년 이상"은 2023~2026년이다. 그래야 `admission_year` {2023, 2026} 같은 조건이 "2023년 이상" 답으로 `pass`로 정해진다. `have` 문구는 저장된 구간 그대로 쓴다("7분위 이상").
 - **신분별로 받는 것:** 내국인 온보딩은 `gpa`, `langs`를, 유학생 온보딩은 `topik`을 받는다(UI 명세 5.3). 받지 않은 키는 null이나 `{}`로 두고, 신분을 바꿔도 지우지 않는다.
 - **받지 않는 것:** 실명과 학번은 받지 않는다.
@@ -423,11 +423,12 @@ CREATE TABLE meta (
 - `topik`: 정수 0~6
 - `major`: 1~50자
 - `interests`: 9종 안
-- `income_bracket` 0~10, `admission_year` 2000~2026, `grad_year` 2026~2029, `credits_last`·`credits_total` 0 이상
+- `income_bracket` 0~10, `admission_year` 2000~2026, `grad_year` 2026~2029, `credits_last` 0~30, `credits_total` 0~250. 모든 숫자 키에 위 끝이 있다(9/20 Checkpoint 1: 끝이 없던 학점에 10**400을 넣으면 500이 났다). 실제 카드의 학점 기준은 12, 15라 되묻기 답이 이 범위 안이다
 - `history`: 합친 결과가 키 100개 이하, 값은 true·false·null. flag 이름은 카드에 없는 것이어도 받는다(50자 이하)
 - 숫자 키는 모두 null(모름)을 받는다. 숫자가 아닌 키(`status`, `grad_term`, `major`, `interests`, `langs`, `history`)는 null도 422다.
 - 숫자 키의 구간 값: min ≤ max, 키는 `min`, `max` 둘 다 있고 그 밖의 키는 없다, 양 끝은 그 키의 범위 안이거나 null
 - 6.4 표에 없는 키(UI (1)의 `lang_type`, `lang_score` 포함), 6.4 목록 밖의 `status`·`grad_term` 값, 타입이 틀린 값(숫자 자리에 문자열, bool, NaN)은 422다. `semesters`, `topik`은 구간 없이 정수만 받는다.
+- `gpa`, `gpa_last` 말고 숫자 키는 모두 정수만 받는다. 구간의 양 끝도 정수다. `2024.5`, `5.0`은 422다("2024.5년"처럼 보이지 않게).
 
 ## 8. 모듈별 요구사항
 

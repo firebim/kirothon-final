@@ -26,7 +26,7 @@ ONBOARDING_ASKS = {
 
 
 # Ends of the number keys a range can hold (SPEC 7 validation, same numbers as app.main.NUMBERS).
-LIMITS = {"gpa": (0, 4.5), "gpa_last": (0, 4.5), "credits_last": (0, None), "credits_total": (0, None),
+LIMITS = {"gpa": (0, 4.5), "gpa_last": (0, 4.5), "credits_last": (0, 30), "credits_total": (0, 250),
           "income_bracket": (0, 10), "admission_year": (2000, 2026)}
 
 
