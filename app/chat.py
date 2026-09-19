@@ -9,7 +9,7 @@ import math
 import re
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -37,7 +37,7 @@ SYSTEM = """너는 국민대학교 학생의 질문에 학교 공지로 답하�
 매번 JSON 객체 하나만 출력한다. 앞뒤에 다른 글자를 쓰지 않는다.
 
 도구를 부를 때: {"tool": "도구 이름", "args": {...}}
-- search_notices(query, category): 공지 검색. 상위 5건과 모집 중 여부(open)를 준다. query가 비면 모집 중인 공지를 마감순으로 준다. category는 null이거나 {categories} 중 하나다.
+- search_notices(query, category): 공지 검색. 상위 5건과 모집 중 여부(open), 마감까지 남은 날(days_left)을 준다. 날짜는 직접 비교하지 말고 open과 days_left를 쓴다. query가 비면 모집 중인 공지를 마감순으로 준다. category는 null이거나 {categories} 중 하나다.
 - get_profile(): 학생 정보.
 - check_eligibility(notice_keys, overrides, category): 공지 key 목록의 지원 자격 판정. notice_keys를 null로 두면 모집 중인 공지 전체(category를 주면 그 분야만)를 판정해 지원 가능한 것을 마감순으로 20건까지 준다. "학점이 3.2라면?" 같은 가정은 overrides에 학생 정보 키로 넣는다(예: {"gpa": 3.2}). 저장하지 않는다.
 - get_plan(): 학생이 계획에 넣은 공지와 남은 할 일.
@@ -49,7 +49,7 @@ SYSTEM = """너는 국민대학교 학생의 질문에 학교 공지로 답하�
 - "지금 지원할 수 있는 것", "받을 수 있는 장학금", "마감 놓치면 안 되는 것"처럼 공지를 정하지 않은 질문은 check_eligibility를 notice_keys 없이(분야가 있으면 category와 함께) 부른다.
 - 지원 가능한 공지가 없으면 없다고 답한다. 이것도 found true다.
 - 도구 결과에 공지가 있으면 그 공지로 답한다. 결과에 질문과 맞는 공지가 하나도 없을 때만 found를 false로 한다: {"answer": "", "refs": [], "found": false}
-- 학생이 자기 정보가 달라졌다고 하면 바로 바꾸지 말고 {"answer": "학점을 3.8로 바꿀까요?", "confirm_update": {"gpa": 3.8}, "refs": [], "found": true}처럼 묻는다.
+- 학생이 질문에서 자기 정보가 달라졌다고 직접 말했을 때만 바로 바꾸지 말고 {"answer": "바꿀지 묻는 말", "confirm_update": {"학생 정보 키": 새 값}, "refs": [], "found": true}로 묻는다.
 - 학생 정보 키: status(재학|휴학|졸업예정), semesters(마친 학기 수), major, gpa(누적 평점), gpa_last(직전 학기 평점), credits_last, credits_total, income_bracket(소득 분위 0~10), admission_year, langs({"TOEIC": "850"}), topik(0~6), history({"교내장학 수혜": true}).
 - answer는 해요체 한국어로 두세 문장이다. 날짜는 "3월 20일"처럼 쓴다.""".replace("{categories}", ", ".join(CATEGORIES))
 NEXT = "위 결과로 답하거나 필요한 다음 도구를 불러라. 지원 자격은 check_eligibility 결과가 있을 때만 말한다. 다음 JSON 객체 하나만 내라. /no_think"
@@ -75,11 +75,18 @@ def scope(conn, s) -> list[dict]:
     return cards
 
 
+def days_left(c: dict):
+    """Days from today to apply_end, so the model never compares dates itself (it mixed up
+    DEMO_TODAY with the gateway's real date and called open notices closed)."""
+    return (date.fromisoformat(c["apply_end"]) - date.fromisoformat(today())).days if c["apply_end"] else None
+
+
 def brief(c: dict) -> dict:
     """What the model sees of a card. Short, since it goes into a system message."""
     return {"key": c["notice_key"], "title": c["title"], "sub": c["sub"], "dept": c["dept"],
             "category": c["category"], "apply_start": c["apply_start"], "apply_end": c["apply_end"],
-            "open": c["open"], "conditions": [f"{x['label']} {x['need']}" for x in json.loads(c["conditions"])],
+            "open": c["open"], "days_left": days_left(c),
+            "conditions": [f"{x['label']} {x['need']}" for x in json.loads(c["conditions"])],
             "summary": " / ".join(f"{k}: {v}" for k, v in json.loads(c["fields"]))[:200]}
 
 
@@ -154,9 +161,11 @@ def check_eligibility(conn, s, args):
         open_cards = sorted((c for c in scope(conn, s) if c["open"] and category in (None, c["category"])),
                             key=lambda c: (c["apply_end"], c["notice_key"]))
         hits = [c for c in open_cards if judge.judge_card(c, profile)["eligible"]]
-        out = [{"key": c["notice_key"], "title": c["title"], "apply_end": c["apply_end"], "category": c["category"]}
+        out = [{"key": c["notice_key"], "title": c["title"], "apply_end": c["apply_end"], "days_left": days_left(c),
+                "category": c["category"]}
                for c in hits[:20]]
-        return ({"checked": len(open_cards), "eligible": len(hits), "results": out},
+        return ({"summary": f"모집 중인 공지 {len(open_cards)}건 중 {len(hits)}건에 지금 지원할 수 있다",
+                 "checked": len(open_cards), "eligible": len(hits), "results": out},
                 f"{len(open_cards)}건 중 {len(hits)}건 지원 가능", [x["key"] for x in out])
     cards = {c["notice_key"]: c for c in scope(conn, s)}
     found = [cards[k] for k in dict.fromkeys(keys) if k in cards]
@@ -165,7 +174,7 @@ def check_eligibility(conn, s, args):
     out = []
     for c in found:
         j = judge.judge_card(c, profile)
-        out.append({"key": c["notice_key"], "title": c["title"], "open": c["open"],
+        out.append({"key": c["notice_key"], "title": c["title"], "open": c["open"], "days_left": days_left(c),
                     "eligible": j["eligible"], "gap": j["gap"],
                     "rows": [{k: r[k] for k in ("label", "need", "status", "have", "gap")} for r in j["rows"]]})
     if len(out) == 1:

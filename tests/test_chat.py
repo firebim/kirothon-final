@@ -286,7 +286,7 @@ def test_eligibility_without_keys_gives_eligible_open_cards(conn):
     assert keys == ["hq:2", "hq:5"] and detail == "3건 중 2건 지원 가능"  # hq:1 needs 3.0
     assert chat.check_eligibility(conn, student(conn), {"category": "장학"})[2] == ["hq:2"]
     none = chat.check_eligibility(conn, student(conn), {"notice_keys": None, "category": "창업"})
-    assert none[0] == {"checked": 0, "eligible": 0, "results": []}
+    assert none[0] == {"summary": "모집 중인 공지 0건 중 0건에 지금 지원할 수 있다", "checked": 0, "eligible": 0, "results": []}
 
 
 def test_confirm_update_passes_through_unsaved(conn, monkeypatch):
