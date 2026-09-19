@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from app import db, judge
 
@@ -114,10 +114,22 @@ def visible(conn, s) -> list:
     return conn.execute(VISIBLE, (t, t, t, s["revealed_new"])).fetchall()
 
 
+def visible_card(conn, s, key: str):
+    """One visible card row, or 404 (SPEC 7: cards outside the list)."""
+    card = next((c for c in visible(conn, s) if c["notice_key"] == key), None)
+    if card is None:
+        raise HTTPException(404, "not in the list")
+    return card
+
+
+def plan_keys(conn, s) -> set:
+    return {r[0] for r in conn.execute("SELECT notice_key FROM plan WHERE student_id = ?", (s["id"],))}
+
+
 def items(conn, s) -> list[dict]:
     """Every card visible to student row s, as SPEC 7 list items in list order."""
     profile = json.loads(s["profile"])
-    planned = {r[0] for r in conn.execute("SELECT notice_key FROM plan WHERE student_id = ?", (s["id"],))}
+    planned = plan_keys(conn, s)
     return [{"key": c["notice_key"], "title": c["title"], "sub": c["sub"], "dept": c["dept"],
              "category": c["category"], "apply_start": c["apply_start"], "apply_end": c["apply_end"],
              "is_new": bool(c["demo_new"]), "planned": c["notice_key"] in planned,
@@ -215,10 +227,7 @@ def notice(key: str, s=Depends(student), conn=Depends(get_conn)):
 @app.get("/api/notices/{key}/raw")
 def raw(key: str, s=Depends(student), conn=Depends(get_conn)):
     """Raw sheet (SPEC 7 원문 시트): the sources read at interpretation, with each quote marked."""
-    card = next((c for c in visible(conn, s) if c["notice_key"] == key), None)
-    if card is None:
-        raise HTTPException(404, "not in the list")
-    conds = json.loads(card["conditions"])
+    conds = json.loads(visible_card(conn, s, key)["conditions"])
     sections = []
     for r in conn.execute("SELECT * FROM raw_source WHERE notice_key = ? ORDER BY ord, id", (key,)):
         text = r["text"]
@@ -252,3 +261,64 @@ def ask(field: str | None = None, s=Depends(student), conn=Depends(get_conn)):
         return judge.ask(visible(conn, s), json.loads(s["profile"]), field)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/plan")
+def plan(s=Depends(student), conn=Depends(get_conn)):
+    """Planned cards as details (alt null), by deadline (SPEC 7, 10.1 A6)."""
+    planned = sorted((i for i in items(conn, s) if i["planned"]), key=lambda i: (i["apply_end"], i["key"]))
+    return {"items": [detail(conn, s, i) for i in planned]}
+
+
+@app.post("/api/plan/{key}")
+def plan_add(key: str, s=Depends(student), conn=Depends(get_conn)):
+    """409 unless the card is eligible now; "확인 필요" counts as not eligible (SPEC 8.2, 10.1 A5)."""
+    if not judge.judge_card(visible_card(conn, s, key), json.loads(s["profile"]))["eligible"]:
+        raise HTTPException(409, "not eligible")
+    with conn:
+        conn.execute("INSERT OR IGNORE INTO plan VALUES (?, ?, ?)",
+                     (s["id"], key, datetime.now().isoformat(timespec="seconds")))
+    return Response(status_code=204)
+
+
+@app.delete("/api/plan/{key}")
+def plan_remove(key: str, s=Depends(student), conn=Depends(get_conn)):
+    with conn:
+        conn.execute("DELETE FROM plan WHERE student_id = ? AND notice_key = ?", (s["id"], key))
+    return Response(status_code=204)
+
+
+@app.put("/api/tasks/{task_id}")
+def set_task(task_id: int, done: bool = Body(..., embed=True), s=Depends(student), conn=Depends(get_conn)):
+    """Tick or untick one task for this student. Home, detail and plan all tick tasks (SPEC 8.3)."""
+    if conn.execute("SELECT 1 FROM task_template WHERE id = ?", (task_id,)).fetchone() is None:
+        raise HTTPException(404, "unknown task")
+    with conn:
+        if done:
+            conn.execute("INSERT OR IGNORE INTO task_done VALUES (?, ?)", (s["id"], task_id))
+        else:
+            conn.execute("DELETE FROM task_done WHERE student_id = ? AND task_id = ?", (s["id"], task_id))
+    return Response(status_code=204)
+
+
+@app.get("/api/alerts")
+def alerts(s=Depends(student), conn=Depends(get_conn)):
+    """SPEC 8.1 알림 over the visible cards, in kind order new, deadline, today."""
+    cards = visible(conn, s)
+    planned = plan_keys(conn, s)
+    tasks = conn.execute("SELECT t.notice_key, t.title, t.due, d.task_id IS NOT NULL AS done FROM task_template t"
+                         " LEFT JOIN task_done d ON d.task_id = t.id AND d.student_id = ?"
+                         " ORDER BY t.notice_key, t.ord, t.id", (s["id"],)).fetchall()
+    return judge.alerts(json.loads(s["profile"]), today(), [c for c in cards if c["demo_new"]],
+                        [c for c in cards if c["notice_key"] in planned], tasks)
+
+
+@app.post("/api/reveal-new")
+def reveal_new(s=Depends(student), conn=Depends(get_conn)):
+    """Show the demo_new card to this student only. A second call gets no items."""
+    with conn:
+        changed = conn.execute("UPDATE student SET revealed_new = 1 WHERE id = ? AND revealed_new = 0",
+                               (s["id"],)).rowcount
+    if not changed:
+        return {"items": []}
+    return {"items": [i for i in items(conn, dict(s, revealed_new=1)) if i["is_new"]]}

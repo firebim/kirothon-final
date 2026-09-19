@@ -188,7 +188,9 @@ def test_detail_planned_tasks_and_posted_date(conn, client, cards):
 
 @pytest.mark.parametrize("method,path", [
     ("get", "/api/me"), ("put", "/api/me"), ("patch", "/api/me"), ("get", "/api/notices"), ("get", "/api/notices/a:1"),
-    ("get", "/api/notices/a:1/raw"), ("post", "/api/judge"), ("get", "/api/ask")])
+    ("get", "/api/notices/a:1/raw"), ("post", "/api/judge"), ("get", "/api/ask"),
+    ("get", "/api/plan"), ("post", "/api/plan/a:1"), ("delete", "/api/plan/a:1"), ("put", "/api/tasks/1"),
+    ("get", "/api/alerts"), ("post", "/api/reveal-new")])
 @pytest.mark.parametrize("headers", [{}, {"X-Student-Id": "nobody"}])
 def test_unknown_student_401(client, cards, method, path, headers):
     assert client.request(method, path, json={}, headers=headers).status_code == 401
@@ -373,3 +375,92 @@ def test_judge_bad_overrides_422(client, cards, overrides):
 def test_judge_unlisted_key_404(client, cards):
     h = new_student(client)
     assert client.post("/api/judge", json={"notice_keys": ["a:1", "b:2"]}, headers=h).status_code == 404
+
+
+# --- T08: plan, tasks, alerts, reveal-new (SPEC 7, 8.1 알림, 8.2, 10.1 A5, A6, A8, A13) ---
+
+def add_task(conn, tid, key, title, due, ord_=1):
+    conn.execute("INSERT INTO task_template VALUES (?, ?, ?, ?, ?)", (tid, key, ord_, title, due))
+    conn.commit()
+
+
+def test_plan_and_tasks_persist(conn, client, cards):
+    add_task(conn, 10, "a:1", "성적증명서 발급", "2026-03-18", 1)
+    add_task(conn, 11, "a:1", "신청서 제출", "2026-03-20", 2)
+    h, other = new_student(client), new_student(client)
+    assert client.post("/api/plan/a:1", headers=h).status_code == 204
+    assert client.post("/api/plan/a:1", headers=h).status_code == 204          # already in the plan
+    assert client.post("/api/plan/a:3", headers=h).status_code == 409          # fail
+    assert client.post("/api/plan/a:4", headers=h).status_code == 409          # missing counts as not eligible
+    assert client.post("/api/plan/b:2", headers=h).status_code == 404          # hidden
+    assert client.put("/api/tasks/10", json={"done": True}, headers=h).status_code == 204
+    assert client.put("/api/tasks/999", json={"done": True}, headers=h).status_code == 404
+    assert client.put("/api/tasks/10", json={"done": "maybe"}, headers=h).status_code == 422
+
+    # a reload: fresh GETs see the same state
+    [d] = client.get("/api/plan", headers=h).json()["items"]
+    assert (d["key"], d["planned"], d["alt"]) == ("a:1", True, None)
+    assert d["tasks"] == [{"id": 10, "title": "성적증명서 발급", "due": "2026-03-18", "done": True},
+                          {"id": 11, "title": "신청서 제출", "due": "2026-03-20", "done": False}]
+    assert client.get("/api/notices/a:1", headers=h).json()["planned"] is True
+
+    # the other student is untouched
+    assert client.get("/api/plan", headers=other).json() == {"items": []}
+    o = client.get("/api/notices/a:1", headers=other).json()
+    assert o["planned"] is False and [t["done"] for t in o["tasks"]] == [False, False]
+
+    assert client.put("/api/tasks/10", json={"done": False}, headers=h).status_code == 204
+    assert client.delete("/api/plan/a:1", headers=h).status_code == 204
+    assert client.delete("/api/plan/a:1", headers=h).status_code == 204        # not in the plan any more
+    assert client.get("/api/plan", headers=h).json() == {"items": []}
+    assert client.get("/api/notices/a:1", headers=h).json()["tasks"][0]["done"] is False
+
+
+def test_plan_empty_profile_409(client, cards):
+    h = new_student(client, None)
+    assert client.post("/api/plan/a:1", headers=h).status_code == 409          # A5
+    assert client.post("/api/plan/a:6", headers=h).status_code == 204          # no conditions
+
+
+def test_plan_by_deadline(conn, client):
+    add_card(conn, "p:1", apply_end="2026-03-30")
+    add_card(conn, "p:2", apply_end="2026-03-19")
+    h = new_student(client)
+    client.post("/api/plan/p:1", headers=h)
+    client.post("/api/plan/p:2", headers=h)
+    assert [d["key"] for d in client.get("/api/plan", headers=h).json()["items"]] == ["p:2", "p:1"]  # A6
+
+
+def test_reveal_new_once_and_only_for_that_student(client, cards):
+    h, other = new_student(client), new_student(client)
+    [item] = client.post("/api/reveal-new", headers=h).json()["items"]
+    assert (item["key"], item["is_new"], item["eligible"]) == ("a:5", True, True)
+    assert client.post("/api/reveal-new", headers=h).json() == {"items": []}   # A8
+    assert client.get("/api/notices", headers=h).json()["items"][0]["key"] == "a:5"
+    assert "a:5" not in {i["key"] for i in client.get("/api/notices", headers=other).json()["items"]}
+    assert client.get("/api/alerts", headers=other).json() == []
+
+
+def test_alerts_all_three_in_order(conn, client, cards):
+    add_card(conn, "p:3", apply_end="2026-03-19")                             # today + 3
+    add_task(conn, 20, "a:6", "성적증명서 발급", "2026-03-16", 1)               # due today, planned
+    add_task(conn, 21, "a:6", "추천서 받기", "2026-03-16", 2)                   # due today but done
+    add_task(conn, 22, "a:8", "신청서 제출", "2026-03-16", 1)                   # due today, not planned
+    h = new_student(client)
+    assert client.get("/api/alerts", headers=h).json() == []
+    client.post("/api/reveal-new", headers=h)
+    for key in ["p:3", "a:6", "a:1"]:                                          # a:1 ends 3/20: no alert
+        assert client.post(f"/api/plan/{key}", headers=h).status_code == 204
+    client.put("/api/tasks/21", json={"done": True}, headers=h)
+    assert client.get("/api/alerts", headers=h).json() == [                    # A13
+        {"kind": "new", "title": "새 기회를 찾았어요", "body": "카드 a:5 · 내 조건으로 지원할 수 있어요",
+         "notice_key": "a:5"},
+        {"kind": "deadline", "title": "카드 p:3 마감이 3일 남았어요", "body": "", "notice_key": "p:3"},
+        {"kind": "today", "title": "오늘 할 일", "body": "성적증명서 발급", "notice_key": "a:6"}]
+
+
+def test_no_new_alert_when_not_eligible(conn, client):
+    add_card(conn, "n:1", [SW], demo_new=1)
+    h = new_student(client)
+    assert client.post("/api/reveal-new", headers=h).json()["items"][0]["eligible"] is False
+    assert client.get("/api/alerts", headers=h).json() == []
