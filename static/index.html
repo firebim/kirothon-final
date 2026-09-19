@@ -346,6 +346,55 @@ select.inp option { color: #191F28; }
 .phead > span:last-child { flex: none; font-size: 16px; font-weight: 400; }
 .calapp { text-align: center; padding-bottom: 24px; }
 
+/* 5.7 chat */
+.chatlog { display: flex; flex-direction: column; gap: 18px; padding: 8px 0 20px; }
+.msg { display: flex; gap: 8px; align-items: flex-start; }
+.msg.mine { justify-content: flex-end; }
+.ava { width: 32px; height: 32px; border-radius: 11px; background: #fff; flex: none; display: block; }
+.msg-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.bub { max-width: 92%; background: var(--fill); padding: 12px 16px; border-radius: 6px 20px 20px 20px; font-size: 16px;
+  line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.me { max-width: 80%; background: var(--accent); color: var(--on-accent); padding: 11px 16px; border-radius: 20px 6px 20px 20px;
+  font-size: 16px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.caret { color: var(--accent); }
+.think { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 14px; font-weight: 500; color: var(--muted); }
+button.think:hover { color: var(--sub); }
+.think .tsec { font-size: 13px; }
+.think > svg:last-child { transition: transform .15s; }
+.think[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.sym { width: 16px; font-size: 16px; color: var(--accent); text-align: center; }
+.ok-dot { width: 18px; height: 18px; border-radius: 50%; background: var(--accent-weak); color: var(--accent); display: grid; place-items: center; }
+.shimmer { background: linear-gradient(90deg, var(--muted) 30%, var(--text) 50%, var(--muted) 70%); background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.stepbox { width: 100%; background: var(--fill); border-radius: 16px; padding: 12px 14px; }
+.stp { position: relative; display: flex; gap: 10px; padding-bottom: 12px; }
+.stp:last-child { padding-bottom: 0; }
+.stp:not(:last-child)::before { content: ""; position: absolute; left: 9px; top: 22px; bottom: 2px; width: 2px; background: var(--line); }
+.stp.anim { animation: stepin .35s ease; }
+@keyframes stepin { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.stp-ic { width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; flex: none; }
+.stp-m { flex: 1; min-width: 0; }
+.stp-t { font-size: 14px; font-weight: 700; }
+.stp-d { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.stp-d i { font-style: normal; color: var(--line); }
+.stp-s { flex: none; font-size: 12px; color: var(--muted); }
+.msg-body .box { width: 100%; }
+.src { font-size: 12px; color: var(--muted); padding-left: 4px; }
+.chip.accent { background: var(--accent-weak); color: var(--accent); font-weight: 700; }
+.bottom.chatin { padding: 8px 0 max(10px, env(safe-area-inset-bottom)); }
+.bottom.chatin > .col { display: flex; flex-direction: column; gap: 10px; }
+.qlabel { font-size: 12px; color: var(--muted); }
+.qpills { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.qpills::-webkit-scrollbar { display: none; }
+.qpill { flex: none; white-space: nowrap; background: var(--fill); border-radius: 999px; padding: 8px 14px; font-size: 14px; color: var(--sub); }
+.qpill:disabled { cursor: default; }
+.chatbar { display: flex; align-items: center; gap: 8px; background: var(--fill); border-radius: 16px; padding: 4px 4px 4px 16px; }
+.chatbar input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 16px; color: var(--text); outline: none; }
+.chatbar input::placeholder { color: var(--muted); }
+.send { width: 40px; height: 40px; border-radius: 12px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; flex: none; }
+.send:disabled { opacity: .4; cursor: default; }
+
 /* ask-back: home card and answers under a detail row (SPEC 8.3 UI 변경) */
 .askq { font-size: 18px; font-weight: 700; line-height: 1.4; margin: 8px 0 14px; }
 
@@ -487,6 +536,8 @@ const state = {
   cal: null,        // plan calendar: { mode: 'week' | 'month', start, month, sel, slide, moved }
   checking: null,   // new-notice check progress 1..30 while it runs
   checked: false,   // the pill says "방금 확인" after a check
+  chat: [],         // this visit's turns: { q, steps, answer, error, t0, t1, chars, typed, open, updated }
+  chatDraft: '',    // the chat input, kept across redraws
 };
 
 // ---------- API ----------
@@ -510,7 +561,7 @@ async function newStudent() {
   const r = await api('POST', '/api/students');
   state.sid = r.id;
   try { localStorage.setItem(SID_KEY, r.id); } catch (e) { /* private mode: this visit only */ }
-  Object.assign(state, { profile: {}, eligibleCount: 0, items: [], ask: null, askHidden: [], plan: [], checked: false,
+  Object.assign(state, { profile: {}, eligibleCount: 0, items: [], ask: null, askHidden: [], plan: [], checked: false, chat: [],
     filter: [], open: {}, draft: seed() });
 }
 const setMe = me => { state.profile = me.profile; state.eligibleCount = me.eligible_count; };
@@ -520,6 +571,7 @@ async function loadList() {
   state.items = n.items;
   state.ask = a;
   state.plan = p.items;
+  state.eligibleCount = n.items.filter(i => i.eligible).length;  // = /api/me eligible_count (SPEC 8.2)
   if (state.screen === 'home' || state.screen === 'plan') render();
 }
 const fetchDetail = key => api('GET', `/api/notices/${encodeURIComponent(key)}`);
@@ -705,6 +757,111 @@ function askCard() {
 const choiceChips = (src, card) => card.choices.map((c, i) =>
   `<button class="chip" data-act="answer" data-src="${src}" data-i="${i}">${esc(c.label)}</button>`).join('');
 
+// ---------- chat (ui-spec 5.7, SPEC 8.4) ----------
+const SYMS = '✢✳✶✻✽✻✶✳';
+const CHAT_ERROR = '잠시 후 다시 물어봐 주세요';
+const running = t => !t.answer && !t.error;
+const busy = () => state.chat.some(t => running(t) || (t.answer && t.typed < t.chars.length));
+const botRow = inner => `<div class="msg"><img class="ava" src="${LOGO_ICON}" alt=""><div class="msg-body">${inner}</div></div>`;
+// Steps arrive only when a tool is done, so every step is drawn done (SPEC 8.4).
+function stepHtml(p) {
+  const html = `<div class="stp${p.fresh ? ' anim' : ''}"><span class="stp-ic" aria-hidden="true">${I.checkSm}</span>` +
+    `<div class="stp-m"><div class="stp-t">${esc(p.title)}</div>${p.detail ? `<div class="stp-d"><i>↳</i> ${esc(p.detail)}</div>` : ''}</div>` +
+    `<span class="stp-s">${secs(p.ms)}</span></div>`;
+  p.fresh = false;  // the drop-in plays once
+  return html;
+}
+function turnHtml(t, i) {
+  let head = '', tail = '';
+  if (running(t)) {
+    head = `<div class="think"><span class="sym" id="think-sym" aria-hidden="true">${SYMS[0]}</span>` +
+      `<span class="shimmer">생각하는 중</span><span class="tsec" id="think-sec">${secs(performance.now() - t.t0)}</span></div>`;
+  } else if (t.steps.length) {  // no header for an answer without steps (SPEC 8.4)
+    head = `<button class="think" data-act="steps" data-i="${i}" aria-expanded="${t.open}"><span class="ok-dot" aria-hidden="true">${I.checkSm}</span>` +
+      `${t.steps.length}단계로 확인했어요<span class="tsec">${secs(t.t1 - t.t0)}</span>${I.down}</button>`;
+  }
+  const steps = t.steps.length && (running(t) || t.open) ? `<div class="stepbox">${t.steps.map(stepHtml).join('')}</div>` : '';
+  if (t.error) tail = `<div class="bub">${esc(t.error)}</div>`;
+  if (t.answer) {
+    const a = t.answer, typing = t.typed < t.chars.length;
+    tail = `<div class="bub">${esc(t.chars.slice(0, t.typed).join(''))}${typing ? '<span class="caret">▍</span>' : ''}</div>`;
+    if (!typing && a.confirm_update && !t.updated) tail += `<button class="chip accent" data-act="applyUpdate" data-i="${i}">바꾸기</button>`;
+    if (!typing && a.refs.length) tail += `<div class="box">${a.refs.map(noticeRow).join('')}</div><p class="src">${esc(a.src)} 기준</p>`;
+  }
+  return `<div class="msg mine"><div class="me">${esc(t.q)}</div></div>` + botRow(head + steps + tail);
+}
+const chatLog = () => botRow(`<div class="bub">공지를 찾아 내 조건과 대조해서 답해 드려요. 무엇이든 물어보세요.</div>` +
+  `<div class="bub">지금 조건으로 지원할 수 있는 공지는 ${state.eligibleCount}개예요.</div>`) + state.chat.map(turnHtml).join('');
+// Send and suggestions are off while an answer is being made; the input stays usable (ui-spec 5.7).
+function syncBusy() {
+  const b = busy();
+  document.querySelectorAll('#send, .qpill').forEach(el => { el.disabled = b; });
+}
+// Redraw only the log, so the input keeps its focus and text; new messages and typing keep it at the bottom.
+function paintChat(bottom = true) {
+  const log = $('#chatlog');
+  if (!log) return;
+  log.innerHTML = chatLog();
+  if (bottom) { const sc = $('.scroll'); sc.scrollTop = sc.scrollHeight; }
+  syncBusy();
+}
+let ticker = null;
+function tick() {
+  const t = state.chat.find(running);
+  if (!t) { clearInterval(ticker); ticker = null; return; }
+  const ms = performance.now() - t.t0, sec = $('#think-sec'), sym = $('#think-sym');
+  if (sec) sec.textContent = secs(ms);
+  if (sym) sym.textContent = SYMS[Math.floor(ms / 110) % SYMS.length];
+}
+function finish(t, patch) {
+  Object.assign(t, patch, { t1: performance.now() });
+  if (t.answer) {
+    t.chars = [...t.answer.text];
+    const iv = setInterval(() => {  // 2 characters every 18ms
+      t.typed = Math.min(t.typed + 2, t.chars.length);
+      if (t.typed >= t.chars.length) clearInterval(iv);
+      paintChat();
+    }, 18);
+  }
+  paintChat();
+}
+// One question: read the NDJSON stream line by line (SPEC 8.4). A cut stream or a 4xx/5xx shows the error text.
+async function sendChat(q) {
+  q = q.trim();
+  if (!q || busy()) return false;
+  const t = { q, steps: [], answer: null, error: null, t0: performance.now(), t1: 0, chars: [], typed: 0, open: false, updated: false };
+  state.chat.push(t);
+  paintChat();
+  ticker ??= setInterval(tick, 50);
+  try {
+    const r = await fetch('/api/chat', { method: 'POST', body: JSON.stringify({ message: q }),
+      headers: { 'Content-Type': 'application/json', 'X-Student-Id': state.sid } });
+    if (r.status === 401) { await newStudent(); go('ob1'); return true; }
+    if (!r.ok) throw new Error(`chat ${r.status}`);
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let n;
+      while ((n = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, n).trim();
+        buf = buf.slice(n + 1);
+        if (!line) continue;
+        const ev = JSON.parse(line);
+        if (ev.type === 'step') { t.steps.push({ ...ev, fresh: true }); paintChat(); }
+        else if (ev.type === 'answer') finish(t, { answer: ev });
+        else if (ev.type === 'error') finish(t, { error: ev.text || CHAT_ERROR });
+      }
+    }
+    if (running(t)) throw new Error('chat stream ended without an answer');
+  } catch (e) {
+    if (running(t)) finish(t, { error: CHAT_ERROR });
+  }
+  return true;
+}
+
 // ---------- form fields (onboarding and profile, ui-spec 5.9) ----------
 const fieldBox = (label, inner, id) => `<div class="field">${id
   ? `<label class="flabel" for="${id}">${label}</label>` : `<div class="flabel">${label}</div>`}${inner}</div>`;
@@ -870,10 +1027,16 @@ const SCREENS = {
         </div>`,
     };
   },
+  // 5.7 chat
   chat: () => ({
     tabbar: true,
     top: `<h1 class="tab-title">대화</h1>${personBtn()}`,
-    body: '',
+    body: `<div class="chatlog" id="chatlog">${chatLog()}</div>`,
+    foot: 'chatin',
+    bottom: (state.config.suggested_questions.length ? `<p class="qlabel">이런 걸 물어보세요</p><div class="qpills">${
+      state.config.suggested_questions.map(q => `<button class="qpill" data-act="askQ" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>` : '') +
+      `<div class="chatbar"><input id="chat-in" maxlength="300" placeholder="메시지를 입력하세요" autocomplete="off" value="${esc(state.chatDraft)}">` +
+      `<button class="send" id="send" data-act="send" aria-label="보내기">${I.send}</button></div>`,
   }),
   // 5.8 plan
   plan: () => {
@@ -942,11 +1105,12 @@ function render() {
   app.innerHTML = s.raw ?? `<div class="screen ${s.cls || ''}${same ? '' : ' enter'}">` +
     (s.top ? `<header class="top"><div class="col">${s.top}</div></header>` : '') +
     `<main class="scroll"><div class="col">${s.body || ''}</div></main>` +
-    (s.bottom ? `<footer class="bottom"><div class="col">${s.bottom}</div></footer>` : '') +
+    (s.bottom ? `<footer class="bottom${s.foot ? ' ' + s.foot : ''}"><div class="col">${s.bottom}</div></footer>` : '') +
     (s.tabbar ? tabbar() : '') + '</div>';
   const sc = app.querySelector('.scroll');
   if (sc) sc.scrollTop = y;
   state.rendered = state.screen;
+  if (state.screen === 'chat') syncBusy();
 }
 
 // Screen change: save inputs, close sheet and tooltip, go to the top (ui-spec 4).
@@ -964,6 +1128,7 @@ function go(screen) {
   state.tip = null;
   renderSheet();
   render();
+  if (screen === 'chat') { const sc = $('.scroll'); sc.scrollTop = sc.scrollHeight; }
 }
 
 // ---------- actions ----------
@@ -1105,6 +1270,28 @@ const ACTIONS = {
   pickDay(d) { state.cal.sel = state.cal.sel === d.d ? null : d.d; render(); },
   calApp: () => toast('캘린더 앱에 추가했어요 (시안)'),
 
+  // chat
+  async send() {
+    const inp = $('#chat-in');
+    if (busy() || !inp.value.trim()) return;
+    const q = inp.value;
+    inp.value = state.chatDraft = '';  // sent: clear the input
+    await sendChat(q);
+  },
+  askQ: d => sendChat(d.q),
+  steps(d) { const t = state.chat[+d.i]; t.open = !t.open; paintChat(false); },
+  // 바꾸기 (SPEC 8.4 confirm_update): PATCH, then the list again
+  async applyUpdate(d) {
+    const t = state.chat[+d.i];
+    try {
+      setMe(await api('PATCH', '/api/me', t.answer.confirm_update));
+      t.updated = true;
+      await loadList();
+      paintChat(false);
+      toast('내 정보를 바꿨어요');
+    } catch (e) { apiError(e); }
+  },
+
   // home
   allCats() { state.filter = []; render(); },
   cat(d) { const f = state.filter; state.filter = f.includes(d.v) ? f.filter(c => c !== d.v) : [...f, d.v]; render(); },
@@ -1167,9 +1354,14 @@ document.addEventListener('click', e => {
   const fn = ACTIONS[el.dataset.act];
   if (fn) fn(el.dataset, el, e);
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.sheet) closeSheet(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && state.sheet) closeSheet();
+  // Enter sends; not while a Korean IME is still composing
+  if (e.key === 'Enter' && e.target.id === 'chat-in' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); ACTIONS.send(); }
+});
 // Typed values (onboarding, profile). Chips go through ACTIONS and redraw; typing never redraws.
 function onEdit(e) {
+  if (e.target.id === 'chat-in') state.chatDraft = e.target.value;
   if (!['ob1', 'ob2', 'profile'].includes(state.screen)) return;
   if (e.target.id === 'f-major') { openCombo(); updateNext(); }
   saveInputs();
