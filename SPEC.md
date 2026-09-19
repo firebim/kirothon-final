@@ -634,6 +634,8 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 - JSON이 깨지면 한 번 다시 부른다. 이것도 5회 예산에 센다.
   - 앞뒤 글자와 코드 펜스는 무시하고 첫 `{...}`를 읽는다. `tool`, `answer`, `found`가 하나도 없어도 깨진 것이다. 연달아 두 번 깨지면 답이 없는 것으로 친다.
 - **메시지 순서:** `[system 지시문, user 질문, system 이번 질문의 도구 호출과 결과 + "다음 JSON을 내라"]`. 도구 결과를 첫 system 메시지 끝에 붙이면 모델이 결과를 보고도 `found: false`를 냈다(실제 키로 확인).
+  - 마지막 system 메시지는 "오늘은 {DEMO_TODAY}이다"로 시작하고, 끝에 Qwen3의 `/no_think`를 붙인다. 게이트웨이의 숨은 system prompt에 실제 날짜가 있어서 모델이 오늘을 헷갈리고 영어로 긴 추론을 냈다(9/20 실제 키로 확인). 도구를 아직 부르지 않았으면 결과 자리에 "아직 도구를 부르지 않았다. 먼저 도구를 불러라"를 넣는다.
+- **`found: false` 되돌리기:** 모델이 도구를 하나도 부르기 전에 `found: false`를 내면 답으로 치지 않고 "먼저 도구를 불러라"를 넣어 다시 부른다. 도구 결과에 공지가 있는데 `found: false`를 내면 한 번만 "결과에 공지 N건이 있다, 이 결과로 답하라"를 넣어 다시 부른다. 둘 다 예산에 센다. 9/20 실제 키로 돌렸을 때 첫 호출에서 system 지시문의 `found: false` 예시를 그대로 따라 쓰는 일이 12번 중 10번 나왔다.
 - 없는 도구나 잘못된 인자(검증에 걸린 `overrides` 포함)는 오류 문구를 도구 결과 자리에 넣고 다시 부른다. 예산에 세고 `step`은 보내지 않는다.
 
 - **같은 호출 반복:** 모델이 이미 결과가 있는 도구·인자를 다시 부르면 실행하지 않고, "이미 결과가 있다, 다음은 방금 검색한 key로 check_eligibility(검색 전이면 빈 검색) 또는 답"을 system 메시지에 넣는다. 예산에는 센다.
@@ -645,17 +647,18 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 |---|---|---|
 | `search_notices(query, category?)` | 점검된 카드 전체에서 제목 3배 가중 + 부제·요약·원문의 글자 bigram BM25로 상위 5건. 지난 공지도 `open` 표시와 함께 돌려준다 | 공지 검색 |
 | `get_profile()` | 학생 정보 | 내 정보 불러오기 |
-| `check_eligibility(notice_keys, overrides?)` | `judge` 호출. 가정 질문은 overrides로 | 조건 대조 |
+| `check_eligibility(notice_keys?, overrides?, category?)` | `judge` 호출. 가정 질문은 overrides로. `notice_keys`가 없으면 열린 공지 전체(`category`를 주면 그 분야만)를 판정해 지원 가능한 것만 마감순으로 20건까지 준다 | 조건 대조 |
 | `get_plan()` | 계획한 카드와 남은 할 일 | 내 계획 불러오기 |
 
-- **조회 범위:** `check_ok = 1`, `hidden = 0`, `linked_to IS NULL`, 게시일 ≤ 오늘인 카드. `demo_new`는 공개한 학생만 본다. `open`은 목록의 신청 기간 조건을 만족하는지다. `search_notices`는 모르는 category를 무시하고, query가 비면 열린 공지를 마감순으로 5건 준다. `check_eligibility`의 `overrides`는 `PATCH /api/me`와 같은 검증을 거친다. `notice_keys`는 1~10개이고, 범위 밖 key는 결과의 `not_found`에 적는다. 모두 범위 밖이면 잘못된 인자다.
+- **조회 범위:** `check_ok = 1`, `hidden = 0`, `linked_to IS NULL`, 게시일 ≤ 오늘인 카드. `demo_new`는 공개한 학생만 본다. `open`은 목록의 신청 기간 조건을 만족하는지다. `search_notices`는 모르는 category를 무시하고, query가 비면 열린 공지를 마감순으로 5건 준다. `check_eligibility`의 `overrides`는 `PATCH /api/me`와 같은 검증을 거친다. `notice_keys`는 1~10개이거나 null이고, 범위 밖 key는 결과의 `not_found`에 적는다. 모두 범위 밖이면 잘못된 인자다. null이면 결과는 `{"checked", "eligible", "results": [{"key", "title", "apply_end", "category"}]}`이고 단계 설명은 "N건 중 M건 지원 가능"이다. "지금 지원할 수 있는 것", "받을 수 있는 장학금", "이번 달 마감"처럼 공지를 정하지 않은 질문은 검색 5건으로는 답할 수 없어서 더했다(시드 학생은 마감이 가까운 5건이 모두 지원 불가이고, 지원 가능한 첫 카드가 9번째다).
 - **정보 수정:** 도구로 두지 않는다. `confirm_update`가 오면 화면에 "바꾸기" 버튼을 띄우고, 학생이 누르면 `PATCH /api/me`를 보낸 뒤 목록을 다시 받는다(decisions 21번).
 - **첨부:** 대화에서 첨부를 읽지 않는다. 카드와 원문 저장본만 조회한다.
 
 **근거 검증 (규칙).**
 - `refs`에서 이번 질문의 도구 결과에 나온 key만 남긴다.
 - 자격은 `check_eligibility` 결과로만 말하라고 system 메시지에 적는다.
-- `found: false`거나 5회 안에 답이 없으면 "공지에서 찾을 수 없어요"라고 답하고 `chat_miss`에 넣는다.
+- `found: false`거나 5회 안에 답이 없으면 "공지에서 찾을 수 없어요"라고 답하고 `chat_miss`에 넣는다(위 "`found: false` 되돌리기"로 다시 부른 경우는 빼고).
+- 지원 가능한 공지가 없으면 없다고 답한다. 이것은 `found: true`다(system 지시문에 적는다).
 
 **NDJSON 이벤트.** `/api/chat` 응답은 한 줄에 이벤트 하나다.
 ```

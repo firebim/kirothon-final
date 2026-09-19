@@ -169,9 +169,30 @@ def test_two_broken_in_a_row_is_a_miss(conn, monkeypatch, first):
     assert len(calls) == 2 and events[0]["text"] == chat.MISS and len(misses(conn)) == 1
 
 
+NOT_FOUND = {"answer": "", "refs": [], "found": False}
+
+
 def test_found_false_is_a_miss(conn, monkeypatch):
-    events, _ = run(conn, monkeypatch, [{"answer": "모르겠어요", "refs": [], "found": False}], "학식 메뉴 뭐야?")
-    assert events[0]["text"] == chat.MISS and misses(conn) == [("s1", "학식 메뉴 뭐야?")]
+    events, _ = run(conn, monkeypatch, [tool("get_profile"), NOT_FOUND], "학식 메뉴 뭐야?")
+    assert events[-1]["text"] == chat.MISS and misses(conn) == [("s1", "학식 메뉴 뭐야?")]
+
+
+def test_found_false_goes_back_before_tools_and_once_with_notices(conn, monkeypatch):
+    # The real model gave up before any tool call, and while its search results held notices.
+    events, calls = run(conn, monkeypatch, [NOT_FOUND, tool("search_notices", query="교환학생"), NOT_FOUND, NOT_FOUND])
+    assert [e["type"] for e in events] == ["step", "answer"] and events[-1]["text"] == chat.MISS
+    assert chat.FIRST in calls[1][2]["content"] and "결과에 공지" in calls[3][2]["content"]
+    assert len(calls) == 4 and len(misses(conn)) == 1
+
+
+def test_eligibility_without_keys_gives_eligible_open_cards(conn):
+    result, detail, keys = chat.check_eligibility(conn, student(conn), {"notice_keys": None})
+    assert keys == ["hq:2", "hq:5", "hq:1"] and detail == "3건 중 3건 지원 가능"  # open cards, by deadline
+    _, detail, keys = chat.check_eligibility(conn, student(conn), {"notice_keys": None, "overrides": {"gpa": 2.8}})
+    assert keys == ["hq:2", "hq:5"] and detail == "3건 중 2건 지원 가능"  # hq:1 needs 3.0
+    assert chat.check_eligibility(conn, student(conn), {"category": "장학"})[2] == ["hq:2"]
+    none = chat.check_eligibility(conn, student(conn), {"notice_keys": None, "category": "창업"})
+    assert none[0] == {"checked": 0, "eligible": 0, "results": []}
 
 
 def test_confirm_update_passes_through_unsaved(conn, monkeypatch):

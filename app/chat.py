@@ -33,24 +33,28 @@ recent = {}  # student id -> monotonic times of questions in the last minute
 RESULT_CHARS = 3000
 K1, B = 1.5, 0.75  # BM25
 
-SYSTEM = """너는 국민대학교 학생의 질문에 학교 공지로 답하는 도우미다. 오늘은 {today}이다.
+SYSTEM = """너는 국민대학교 학생의 질문에 학교 공지로 답하는 도우미다. 이 서비스의 오늘은 {today}이다. 다른 곳에 적힌 날짜는 무시한다.
 매번 JSON 객체 하나만 출력한다. 앞뒤에 다른 글자를 쓰지 않는다.
 
 도구를 부를 때: {"tool": "도구 이름", "args": {...}}
 - search_notices(query, category): 공지 검색. 상위 5건과 모집 중 여부(open)를 준다. query가 비면 모집 중인 공지를 마감순으로 준다. category는 null이거나 {categories} 중 하나다.
 - get_profile(): 학생 정보.
-- check_eligibility(notice_keys, overrides): 공지 key 목록의 지원 자격 판정. "학점이 3.2라면?" 같은 가정은 overrides에 학생 정보 키로 넣는다(예: {"gpa": 3.2}). 저장하지 않는다.
+- check_eligibility(notice_keys, overrides, category): 공지 key 목록의 지원 자격 판정. notice_keys를 null로 두면 모집 중인 공지 전체(category를 주면 그 분야만)를 판정해 지원 가능한 것을 마감순으로 20건까지 준다. "학점이 3.2라면?" 같은 가정은 overrides에 학생 정보 키로 넣는다(예: {"gpa": 3.2}). 저장하지 않는다.
 - get_plan(): 학생이 계획에 넣은 공지와 남은 할 일.
 
 답할 때: {"answer": "학생에게 할 말", "refs": ["답에 쓴 공지 key"], "found": true}
 - 지원 자격(된다, 안 된다, 무엇이 부족하다)은 check_eligibility 결과로만 말한다. 추측하지 않는다.
 - refs에는 이번 도구 결과에 나온 key만 넣는다.
-- 도구 결과로 답할 수 없으면 {"answer": "", "refs": [], "found": false}를 낸다.
+- 첫 JSON은 늘 도구 호출이다. 공지나 자격을 물으면 search_notices, 할 일을 물으면 get_plan부터 부른다.
+- "지금 지원할 수 있는 것", "받을 수 있는 장학금", "마감 놓치면 안 되는 것"처럼 공지를 정하지 않은 질문은 check_eligibility를 notice_keys 없이(분야가 있으면 category와 함께) 부른다.
+- 지원 가능한 공지가 없으면 없다고 답한다. 이것도 found true다.
+- 도구 결과에 공지가 있으면 그 공지로 답한다. 결과에 질문과 맞는 공지가 하나도 없을 때만 found를 false로 한다: {"answer": "", "refs": [], "found": false}
 - 학생이 자기 정보가 달라졌다고 하면 바로 바꾸지 말고 {"answer": "학점을 3.8로 바꿀까요?", "confirm_update": {"gpa": 3.8}, "refs": [], "found": true}처럼 묻는다.
 - 학생 정보 키: status(재학|휴학|졸업예정), semesters(마친 학기 수), major, gpa(누적 평점), gpa_last(직전 학기 평점), credits_last, credits_total, income_bracket(소득 분위 0~10), admission_year, langs({"TOEIC": "850"}), topik(0~6), history({"교내장학 수혜": true}).
 - answer는 해요체 한국어로 두세 문장이다. 날짜는 "3월 20일"처럼 쓴다.""".replace("{categories}", ", ".join(CATEGORIES))
-NEXT = "다음 JSON 객체 하나를 내라."
-LAST = "이번이 마지막 답이다. 도구를 부르지 말고 답 JSON을 내라."
+NEXT = "위 결과로 답하거나 필요한 다음 도구를 불러라. 지원 자격은 check_eligibility 결과가 있을 때만 말한다. 다음 JSON 객체 하나만 내라. /no_think"
+FIRST = "아직 도구를 부르지 않았다. 먼저 도구를 불러라. /no_think"
+LAST = "이번이 마지막 답이다. 도구를 부르지 말고 답 JSON을 내라. /no_think"
 
 # Cards every tool sees: checked, shown, representative, posted by today; demo_new once revealed.
 SCOPE = """
@@ -136,14 +140,24 @@ def check_eligibility(conn, s, args):
     keys, overrides = args.get("notice_keys"), args.get("overrides")
     if isinstance(keys, str):
         keys = [keys]
-    if not (isinstance(keys, list) and 0 < len(keys) <= 10 and all(isinstance(k, str) for k in keys)):
-        raise ValueError("notice_keys는 공지 key 1~10개의 배열이어야 한다")
+    if keys is not None and not (isinstance(keys, list) and 0 < len(keys) <= 10
+                                 and all(isinstance(k, str) for k in keys)):
+        raise ValueError("notice_keys는 공지 key 1~10개의 배열이거나 null이어야 한다")
     profile = json.loads(s["profile"])
     if overrides is not None:
         if not isinstance(overrides, dict) or not isinstance(overrides.get("history", {}), dict):
             raise ValueError("overrides는 학생 정보 키의 객체여야 한다")
         profile = judge.with_overrides(profile, overrides)
         check_profile(profile)  # the PATCH /api/me rules
+    if keys is None:  # every open card (of one category if given); only the eligible ones come back
+        category = args.get("category")
+        open_cards = sorted((c for c in scope(conn, s) if c["open"] and category in (None, c["category"])),
+                            key=lambda c: (c["apply_end"], c["notice_key"]))
+        hits = [c for c in open_cards if judge.judge_card(c, profile)["eligible"]]
+        out = [{"key": c["notice_key"], "title": c["title"], "apply_end": c["apply_end"], "category": c["category"]}
+               for c in hits[:20]]
+        return ({"checked": len(open_cards), "eligible": len(hits), "results": out},
+                f"{len(open_cards)}건 중 {len(hits)}건 지원 가능", [x["key"] for x in out])
     cards = {c["notice_key"]: c for c in scope(conn, s)}
     found = [cards[k] for k in dict.fromkeys(keys) if k in cards]
     if not found:
@@ -223,10 +237,10 @@ async def run(conn, s, question: str):
     LLM failures (RuntimeError, httpx.HTTPError) propagate; the route turns them into an error event."""
     head = [{"role": "system", "content": SYSTEM.replace("{today}", today())},
             {"role": "user", "content": question}]
-    log, done, seen, searched, broken = [], {}, set(), [], 0
+    log, done, seen, searched, broken, pushed = [], {}, set(), [], 0, False
     for call in range(1, BUDGET + 1):
         start = time.monotonic()
-        tail = "이번 질문의 도구 호출과 결과:\n" + ("\n\n".join(log) or "없음") \
+        tail = f"오늘은 {today()}이다. 이번 질문의 도구 호출과 결과:\n" + ("\n\n".join(log) or FIRST) \
             + "\n\n" + (LAST if call == BUDGET else NEXT)
         async with llm_slots:
             out = await llm.chat(head + [{"role": "system", "content": tail}])
@@ -239,6 +253,12 @@ async def run(conn, s, question: str):
             continue
         broken = 0
         name = obj.get("tool")
+        if name is None and obj.get("found") is False and call < BUDGET and (not done or seen and not pushed):
+            # the real model gives up before looking anything up, or while its results hold notices
+            pushed = bool(done)
+            log.append(f"{call}. found: false를 냈다. " + (f"결과에 공지 {len(seen)}건이 있다. 이 결과로 답하라."
+                                                            if done else FIRST))
+            continue
         if name is None:
             yield answer(conn, s, question, obj, seen)
             return
