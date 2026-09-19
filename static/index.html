@@ -183,7 +183,7 @@ select.inp option { color: #191F28; }
 .check[aria-checked="true"] .check-title { color: var(--muted); text-decoration: line-through; }
 
 /* task row (plan) */
-.task { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 8px; border-radius: 10px; font-size: 16px; }
+.task { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 8px 0; border-radius: 10px; font-size: 16px; }
 .task > .circle { width: 24px; height: 24px; }
 .task.sel { background: var(--accent-weak); }
 .task-date { margin-left: auto; font-size: 14px; color: var(--muted); flex: none; }
@@ -305,6 +305,47 @@ select.inp option { color: #191F28; }
 .dhead .lede { margin-top: 0; }
 .links { display: flex; flex-wrap: wrap; gap: 0 16px; }
 
+/* 5.4 today card */
+.checks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.check-title, .check-sub { display: block; }
+
+/* 5.8 plan: calendar, application bars, plan list */
+.calhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.calctl { display: flex; align-items: center; gap: 8px; }
+.seg { position: relative; display: inline-flex; height: 32px; padding: 3px; background: var(--fill); border-radius: 999px; }
+.seg button { position: relative; z-index: 1; min-width: 36px; padding: 0 10px; border-radius: 999px; font-size: 13px;
+  font-weight: 700; color: var(--muted); text-align: center; }
+.seg button[aria-pressed="true"] { color: var(--on-accent); }
+.seg-pill { position: absolute; top: 3px; left: 3px; width: 36px; height: 26px; border-radius: 999px; background: var(--accent); }
+.seg.month .seg-pill { transform: translateX(36px); }
+.seg-pill.anim { animation: segw .15s ease; }
+.seg.month .seg-pill.anim { animation-name: segm; }
+@keyframes segm { from { transform: none; } to { transform: translateX(36px); } }
+@keyframes segw { from { transform: translateX(36px); } to { transform: none; } }
+.calrow { display: flex; align-items: center; margin: 8px 0 16px; }
+.calbox { flex: 1; min-width: 0; overflow: hidden; }
+.cal.anim.r { animation: calr .18s ease; }
+.cal.anim.l { animation: call .18s ease; }
+@keyframes calr { from { transform: translateX(20px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes call { from { transform: translateX(-20px); opacity: 0; } to { transform: none; opacity: 1; } }
+.days { display: grid; grid-template-columns: repeat(7, 1fr); }
+.wk + .wk { margin-top: 6px; }
+.wd { display: block; height: 17px; font-size: 12px; line-height: 17px; color: var(--muted); text-align: center; }
+.day { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.day:disabled { opacity: .35; cursor: default; }
+.dn { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-size: 16px; font-weight: 700; }
+.dn.today { background: var(--accent); color: var(--on-accent); }
+.dn.sel { box-shadow: inset 0 0 0 2px var(--accent); }
+.bars { position: relative; height: 28px; }
+.bar { position: absolute; height: 5px; }
+.over { position: absolute; top: 19px; font-size: 9px; line-height: 9px; font-weight: 700; color: var(--muted); text-align: center; }
+.pnote { padding: 20px 0; }
+.pnote + .pnote { border-top: 1px solid var(--line); }
+.phead { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; margin-bottom: 8px;
+  font-size: 18px; font-weight: 700; text-align: left; }
+.phead > span:last-child { flex: none; font-size: 16px; font-weight: 400; }
+.calapp { text-align: center; padding-bottom: 24px; }
+
 /* ask-back: home card and answers under a detail row (SPEC 8.3 UI 변경) */
 .askq { font-size: 18px; font-weight: 700; line-height: 1.4; margin: 8px 0 14px; }
 
@@ -380,6 +421,8 @@ const dday = s => {
 };
 const dueLabel = s => { const n = daysLeft(s); return n < 0 ? '지남' : n === 0 ? '오늘까지' : n === 1 ? '내일까지' : `${shortDate(s)}까지`; };
 const secs = ms => (ms / 1000).toFixed(1) + '초';
+const addDays = (s, n) => { const d = ymd(s); d.setDate(d.getDate() + n); return iso(d); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- constants (ui-spec 7) ----------
 const DEPTS = [
@@ -440,6 +483,10 @@ const state = {
   ask: null,        // /api/ask: the home ask-back card or null
   askHidden: [],    // fields answered "모르겠어요" this visit
   inline: null,     // detail: { field, card } whose choices are open under that row
+  plan: [],         // /api/plan items (details, by deadline)
+  cal: null,        // plan calendar: { mode: 'week' | 'month', start, month, sel, slide, moved }
+  checking: null,   // new-notice check progress 1..30 while it runs
+  checked: false,   // the pill says "방금 확인" after a check
 };
 
 // ---------- API ----------
@@ -463,15 +510,17 @@ async function newStudent() {
   const r = await api('POST', '/api/students');
   state.sid = r.id;
   try { localStorage.setItem(SID_KEY, r.id); } catch (e) { /* private mode: this visit only */ }
-  Object.assign(state, { profile: {}, eligibleCount: 0, items: [], ask: null, askHidden: [], filter: [], open: {}, draft: seed() });
+  Object.assign(state, { profile: {}, eligibleCount: 0, items: [], ask: null, askHidden: [], plan: [], checked: false,
+    filter: [], open: {}, draft: seed() });
 }
 const setMe = me => { state.profile = me.profile; state.eligibleCount = me.eligible_count; };
-// The list and the home ask-back card always come together (SPEC 8.3).
+// The list, the home ask-back card and the plan always come together (SPEC 8.3).
 async function loadList() {
-  const [n, a] = await Promise.all([api('GET', '/api/notices'), api('GET', '/api/ask')]);
+  const [n, a, p] = await Promise.all([api('GET', '/api/notices'), api('GET', '/api/ask'), api('GET', '/api/plan')]);
   state.items = n.items;
   state.ask = a;
-  if (state.screen === 'home') render();
+  state.plan = p.items;
+  if (state.screen === 'home' || state.screen === 'plan') render();
 }
 const fetchDetail = key => api('GET', `/api/notices/${encodeURIComponent(key)}`);
 
@@ -562,6 +611,89 @@ function noticeRow(it) {
     `<span class="row-main"><span class="row-title">${it.is_new ? '<span class="new">NEW</span>' : ''}${esc(it.title)}</span>` +
     `<span class="row-sub">${sub}</span></span>${I.chev}</button>${chipRow(it)}</div>`;
 }
+
+// 공지 새로고침 pill (ui-spec 5.4, SPEC 8.3): the demo date at first, "방금 확인" after a check, n/30 while checking.
+function pill() {
+  if (state.checking) return `<button class="pill" id="pill" disabled><span class="spin"></span>공지 확인 중 ${state.checking}/30</button>`;
+  const t = ymd(state.today);
+  return `<button class="pill" id="pill" data-act="refresh"><i class="dot"></i>공지 새로고침 · ${state.checked ? '방금 확인'
+    : `${t.getMonth() + 1}월 ${t.getDate()}일 기준`}${I.refresh}</button>`;
+}
+// 오늘 할 일 (ui-spec 5.4): planned tasks due today or tomorrow, open ones first, then by due; 3 at most.
+function todayCard() {
+  const days = [state.today, addDays(state.today, 1)];
+  const rows = state.plan.flatMap(it => it.tasks.filter(t => days.includes(t.due)).map(t => ({ t, it })))
+    .sort((a, b) => a.t.done - b.t.done || a.t.due.localeCompare(b.t.due)).slice(0, 3);
+  if (!rows.length) return '';
+  return `<div class="card"><p class="label">오늘 할 일</p><div class="checks">${rows.map(({ t, it }) =>
+    `<button class="check" role="checkbox" aria-checked="${t.done}" data-act="task" data-id="${t.id}"><span class="circle">${I.check}</span>` +
+    `<span><span class="check-title">${esc(t.title)}</span><span class="check-sub">${esc(it.title)} · ${dueLabel(t.due)}</span></span></button>`).join('')}</div></div>`;
+}
+
+// ---------- plan calendar (ui-spec 5.8) ----------
+const TONES = ['sem', 'gpa', 'lang', 'major', 'any'];
+const thisWeek = () => addDays(state.today, -1);  // the week view starts yesterday
+const monthOf = s => s.slice(0, 8) + '01';
+const calReset = () => ({ mode: 'week', start: thisWeek(), month: monthOf(state.today), sel: null, slide: '', moved: false });
+// Application bars: tone by plan order; lanes 0-2 by deadline (then start), first lane whose last bar ended before this start.
+function planBars() {
+  const bars = state.plan.map((it, i) => ({ key: it.key, title: it.title, tone: TONES[i % 5], faded: !it.apply_start,
+    start: it.apply_start || addDays(it.apply_end, -3), end: it.apply_end, lane: -1 }));
+  const last = [null, null, null];
+  for (const b of [...bars].sort((a, b) => a.end.localeCompare(b.end) || a.start.localeCompare(b.start))) {
+    b.lane = last.findIndex(e => e === null || e < b.start);
+    if (b.lane >= 0) last[b.lane] = b.end;
+  }
+  return bars;
+}
+// One week row: 7 day cells, then a 28px band with the bars cut at the week edges and "+n" where more than 3 overlap.
+function weekRow(w0, bars, month) {
+  const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(w0, i)), w6 = days[6], c = state.cal;
+  const cells = days.map(d => {
+    const out = month && monthOf(d) !== month;
+    return `<button class="day" data-act="pickDay" data-d="${d}"${out ? ' disabled' : ''}><span class="wd">${month ? '' : WD[ymd(d).getDay()]}</span>` +
+      `<span class="dn${d === state.today ? ' today' : ''}${d === c.sel ? ' sel' : ''}">${ymd(d).getDate()}</span></button>`;
+  }).join('');
+  const segs = bars.filter(b => b.lane >= 0 && b.start <= w6 && b.end >= w0).map(b => {
+    const a = days.indexOf(b.start < w0 ? w0 : b.start), z = days.indexOf(b.end > w6 ? w6 : b.end);
+    const l = b.start < w0 ? 0 : 3, r = b.end > w6 ? 0 : 3, bg = `var(--${b.tone}-bg)`;
+    return `<button class="bar" data-act="detail" data-key="${esc(b.key)}" aria-label="${esc(b.title)}" style="left:${a / 7 * 100}%;` +
+      `width:${(z - a + 1) / 7 * 100}%;top:${b.lane * 7}px;border-radius:${l}px ${r}px ${r}px ${l}px;` +
+      `background:${b.faded ? `linear-gradient(to right, transparent, ${bg})` : bg};` +
+      (r ? `box-shadow:inset -2px 0 var(--${b.tone}-fg)` : '') + '"></button>';
+  }).join('');
+  const over = days.map((d, i) => {
+    const n = bars.filter(b => b.start <= d && b.end >= d).length;
+    return n > 3 ? `<span class="over" style="left:${i / 7 * 100}%;width:${100 / 7}%">+${n - 3}</span>` : '';
+  }).join('');
+  return `<div class="wk"><div class="days">${cells}</div><div class="bars">${segs}${over}</div></div>`;
+}
+function calendar() {
+  const c = state.cal, bars = planBars(), week = c.mode === 'week';
+  let rows = '', label;
+  if (week) {
+    const e = ymd(addDays(c.start, 6)), s = ymd(c.start);
+    label = `${s.getMonth() + 1}월 ${s.getDate()}일 ~ ${e.getMonth() + 1}월 ${e.getDate()}일`;
+    rows = weekRow(c.start, bars);
+  } else {
+    const m = ymd(c.month), last = iso(new Date(m.getFullYear(), m.getMonth() + 1, 0));
+    label = `${m.getFullYear()}년 ${m.getMonth() + 1}월`;
+    rows = `<div class="days">${[...WD].map(w => `<span class="wd">${w}</span>`).join('')}</div>`;
+    for (let w = addDays(c.month, -m.getDay()); w <= last; w = addDays(w, 7)) rows += weekRow(w, bars, c.month);
+  }
+  const current = week ? c.start === thisWeek() : c.month === monthOf(state.today), unit = week ? '주' : '달';
+  const html = `<div class="calhead"><span class="label">${label}</span><div class="calctl">` +
+    `${current ? '' : '<button class="tb" data-act="calToday">오늘</button>'}` +
+    `<div class="seg${week ? '' : ' month'}" role="group" aria-label="주/월 보기"><i class="seg-pill${c.moved ? ' anim' : ''}"></i>` +
+    `<button data-act="calMode" data-m="week" aria-pressed="${week}">주</button><button data-act="calMode" data-m="month" aria-pressed="${!week}">월</button></div></div></div>` +
+    `<div class="calrow"><button class="ib sm" data-act="calNav" data-dir="-1" aria-label="이전 ${unit}">${I.back}</button>` +
+    `<div class="calbox"><div class="cal${c.slide ? ' anim ' + c.slide : ''}">${rows}</div></div>` +
+    `<button class="ib sm" data-act="calNav" data-dir="1" aria-label="다음 ${unit}">${I.next}</button></div>`;
+  c.slide = ''; c.moved = false;  // play the slide once, not on every redraw
+  return html;
+}
+const taskRow = t => `<button class="task${t.due === state.cal.sel ? ' sel' : ''}" role="checkbox" aria-checked="${t.done}" data-act="task" data-id="${t.id}">` +
+  `<span class="circle">${I.checkSm}</span><span class="task-t">${esc(t.title)}</span><span class="task-date">${shortDate(t.due)}</span></button>`;
 
 // Home ask-back card (SPEC 8.3 UI 변경): card and choice chips of ui-spec 3.
 function askCard() {
@@ -712,7 +844,7 @@ const SCREENS = {
   },
   // 5.4 home
   home: () => {
-    const f = state.filter, t = state.today ? ymd(state.today) : null;
+    const f = state.filter;
     const shown = state.items.filter(it => !f.length || f.includes(it.category));
     const by = g => shown.filter(it => group(it) === g);
     const ok = by(1), total = state.items.filter(it => it.eligible).length;
@@ -729,9 +861,9 @@ const SCREENS = {
       body: `<div class="topbar"><div class="brand"><img src="${LOGO_ICON}" alt="">UniQ</div>${personBtn()}</div>
         <div class="hhead"><h1 class="h1">지원할 수 있는 기회가\n<em>${ok.length}개</em> 있어요</h1>
           <div class="hstat">${f.length ? `<span class="label">전체 ${total}개 중</span>` : ''}
-          <button class="pill" data-act="refresh"><i class="dot"></i>공지 새로고침 · ${t ? `${t.getMonth() + 1}월 ${t.getDate()}일 기준` : ''}${I.refresh}</button></div></div>
+          ${pill()}</div></div>
         <div class="hbody">
-          ${askCard()}
+          ${todayCard()}${askCard()}
           <div class="cats"><button class="chip" data-act="allCats" aria-pressed="${!f.length}">전체</button>${catsFor(isIntl()).map(c =>
             `<button class="chip" data-act="cat" data-v="${c}" aria-pressed="${f.includes(c)}">${c}</button>`).join('')}</div>
           <div class="card">${list}${fold(3, n => `정보를 더 입력하면 판단할 수 있어요 ${n}건`)}${fold(4, n => `아직 확인 중인 공지 ${n}개`)}${fold(2, n => `조건이 안 맞는 공지 ${n}개`)}</div>
@@ -743,11 +875,19 @@ const SCREENS = {
     top: `<h1 class="tab-title">대화</h1>${personBtn()}`,
     body: '',
   }),
-  plan: () => ({
-    tabbar: true,
-    top: `<h1 class="tab-title">내 계획</h1>${personBtn()}`,
-    body: '',
-  }),
+  // 5.8 plan
+  plan: () => {
+    const sel = state.cal.sel, free = sel && !state.plan.some(it => it.tasks.some(t => t.due === sel));
+    return {
+      tabbar: true,
+      top: `<h1 class="tab-title">내 계획</h1>${personBtn()}`,
+      body: calendar() + (free ? `<p class="label">${longDate(sel)}에는 준비할 일이 없어요</p>` : '') +
+        (state.plan.length ? state.plan.map(it => `<div class="pnote"><button class="phead" data-act="detail" data-key="${esc(it.key)}">` +
+          `<span>${esc(it.title)}</span><span>${dday(it.apply_end)}</span></button>${it.tasks.map(taskRow).join('')}</div>`).join('') +
+          '<div class="calapp"><button class="tb" data-act="calApp">캘린더 앱에 모두 추가</button></div>'
+          : '<p class="empty">홈에서 기회를 골라 계획에 넣어 보세요</p>'),
+    };
+  },
   // 5.5 detail
   detail: () => {
     const it = state.detail, g = group(it), asks = it.rows.filter(r => r.ask);
@@ -814,6 +954,7 @@ function go(screen) {
   saveInputs();
   if (state.screen === 'profile' && saveTimer) { clearTimeout(saveTimer); saveProfile(); }
   if (screen === 'profile') state.draft = fromProfile(state.profile);
+  if (screen === 'plan') state.cal = calReset();  // ui-spec 4
   if ((screen === 'detail' || screen === 'profile') && state.screen !== 'detail' && state.screen !== 'profile') {
     state.origin = ['home', 'chat', 'plan'].includes(state.screen) ? state.screen : 'home';
   }
@@ -897,6 +1038,72 @@ const ACTIONS = {
     } catch (e) { apiError(e); }
   },
   restartOb: () => go('ob1'),
+  // 마감 알림 받아보기: the first alert that is not `new` (SPEC 8.3 기존 동작 연결)
+  async alerts() {
+    try {
+      const a = (await api('GET', '/api/alerts')).find(x => x.kind !== 'new');
+      if (!a) return toast('받을 알림이 없어요');
+      push(a.title, a.body, a.notice_key);
+    } catch (e) { apiError(e); }
+  },
+
+  // 새 공지 확인: n/30 every 72ms, then reveal; the banner follows the new notice's group (SPEC 8.3)
+  async refresh() {
+    if (state.checking) return;
+    const paint = () => { const p = $('#pill'); if (p) p.outerHTML = pill(); };
+    for (let n = 1; n <= 30; n++) { state.checking = n; paint(); await sleep(72); }
+    try {
+      const { items } = await api('POST', '/api/reveal-new');
+      state.checking = null;
+      state.checked = true;
+      if (!items.length) { paint(); return toast('새로 올라온 공지가 없어요'); }
+      await loadList();
+      const it = items[0], g = group(it);
+      push(g === 1 ? '새 기회를 찾았어요' : '새 공지가 올라왔어요', `${it.title} · ${{ 1: '내 조건으로 지원할 수 있어요',
+        2: '지금 조건으로는 지원할 수 없어요', 3: '정보를 더 입력하면 확인할 수 있어요', 4: it.gap }[g]}`, it.key);
+    } catch (e) { state.checking = null; paint(); apiError(e); }
+  },
+
+  // plan and tasks (SPEC 7 계획과 할 일)
+  async plan(d) {
+    const key = state.detail.key, on = d.on === '1';
+    try {
+      await api(on ? 'POST' : 'DELETE', `/api/plan/${encodeURIComponent(key)}`);
+      state.detail = await fetchDetail(key);
+      render();
+      toast(on ? '내 계획에 넣었어요' : '계획에서 뺐어요');
+      await loadList();
+    } catch (e) { apiError(e); }
+  },
+  // A task can show on home, the detail and the plan at once; every copy flips together.
+  async task(d) {
+    const id = +d.id, copies = [...state.plan.flatMap(it => it.tasks), ...(state.detail?.tasks || [])].filter(t => t.id === id);
+    if (!copies.length) return;
+    const done = !copies[0].done;
+    try {
+      await api('PUT', `/api/tasks/${id}`, { done });
+      copies.forEach(t => { t.done = done; });
+      render();
+      if (done && state.screen === 'home') toast(`'${copies[0].title}' 완료`);
+    } catch (e) { apiError(e); }
+  },
+  calNav(d) {
+    const c = state.cal, n = +d.dir;
+    if (c.mode === 'week') c.start = addDays(c.start, 7 * n);
+    else { const m = ymd(c.month); m.setMonth(m.getMonth() + n); c.month = iso(m); }
+    c.slide = n > 0 ? 'r' : 'l';
+    render();
+  },
+  calMode(d) {
+    const c = state.cal;
+    if (c.mode === d.m) return;
+    if (d.m === 'month') c.month = monthOf(c.start); else c.start = thisWeek();
+    c.mode = d.m; c.moved = true;
+    render();
+  },
+  calToday() { Object.assign(state.cal, { start: thisWeek(), month: monthOf(state.today) }); render(); },
+  pickDay(d) { state.cal.sel = state.cal.sel === d.d ? null : d.d; render(); },
+  calApp: () => toast('캘린더 앱에 추가했어요 (시안)'),
 
   // home
   allCats() { state.filter = []; render(); },
