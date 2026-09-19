@@ -693,8 +693,9 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 - 화면은 `static/admin.html` 한 장이다: 미해결 `review` 목록, 원문 시트, 조건 편집(type, label, need, params, 인용), `apply_end` 입력, 숨김 스위치.
   - 고친 조건도 6.2를 지킨다. params는 6.2 표와 맞아야 하고, 인용은 같은 공지의 `raw_source` 한 행에 글자 그대로 있어야 한다. 원문 시트에서 문장을 드래그하면 인용과 출처가 채워진다. 어기면 422다.
   - 그래서 원문 저장본에 글이 없는 공지(읽지 않은 이미지뿐인 "열람 불가")는 조건을 고칠 수 없고, 숨기거나 마감만 고친다.
-  - `apply_end`는 `YYYY-MM-DD`나 null이고, 그 카드의 할 일 `due`보다 이를 수 없다(422).
-- 저장하면 해당 `unresolved` 조건(카드 전체 검토면 첫 번째 `unresolved` 조건)을 바꾼다. 그 검토가 덮는 `unresolved` 조건이 남지 않으면 `review.resolved = 1`로 둔다. 숨김이나 마감만 바꾸면 검토는 대기열에 남는다.
+  - `apply_end`는 `YYYY-MM-DD`나 null이고, 그 카드의 할 일 `due`보다 이를 수 없다(422). 할 일이 있는 카드는 null로 둘 수 없다(6.5: 마감이 없으면 할 일도 없다).
+  - 고친 조건은 바꾸는 `unresolved` 조건의 `id`를 이어받는다(요청의 `id`는 무시). 고친 조건의 type은 `unresolved`일 수 없고, `label`, `need`, `quote`는 비울 수 없다.
+- 저장하면 해당 `unresolved` 조건(카드 전체 검토면 첫 번째 `unresolved` 조건)을 바꾼다. 그 검토가 덮는 `unresolved` 조건이 남지 않으면 `review.resolved = 1`로 둔다. 숨김이나 마감만 바꾸면 검토는 대기열에 남는다. 그 검토가 덮는 `unresolved` 조건이 이미 없는데 `condition`을 보내면 422다.
 - 정보를 넣은 모든 학생(`profile`이 `{}`가 아닌 학생)을 그 카드에 대해 저장 전후로 판정하고 "학생 N명 재판정 · M명 지원 가능해짐"을 보여준다. N은 판정한 학생 수, M은 `eligible`이 거짓에서 참으로 바뀐 학생 수다. 목록 노출 조건(숨김, 마감)은 따지지 않는다.
 - 운영자 API는 7절 계약 밖이고 `/admin` 아래라 같은 비밀번호로 막힌다.
 
@@ -703,7 +704,7 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 | GET | `/admin` | | `static/admin.html` |
 | GET | `/admin/api/reviews` | | 미해결 검토 id순. `[{review 열, "title", "apply_end", "hidden", "conditions", "url"}]` |
 | GET | `/admin/api/notices/{key}/raw` | | 목록에 없는 카드도 된다. `[{"id", "kind", "label", "url", "text", "highlights"}]` |
-| PUT | `/admin/api/reviews/{id}` | `{"condition"?, "apply_end"?, "hidden"?}`. 빠진 키는 그대로 둔다 | `{"resolved", "rejudged": N, "newly_eligible": M}`. 404, 422 |
+| PUT | `/admin/api/reviews/{id}` | `{"condition"?, "apply_end"?, "hidden"?}`. 빠진 키는 그대로 둔다. 다른 키는 422 | `{"resolved", "rejudged": N, "newly_eligible": M}`. 404: 없거나 이미 해결된 검토, 카드가 없는 검토. 422 |
 
 ### 8.6 `interpret` (2등급)
 
