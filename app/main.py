@@ -108,16 +108,21 @@ def check_profile(p: dict) -> None:
         raise ValueError("invalid history")
 
 
+def visible(conn, s) -> list:
+    """Card rows visible to student row s, in list order."""
+    t = today()
+    return conn.execute(VISIBLE, (t, t, t, s["revealed_new"])).fetchall()
+
+
 def items(conn, s) -> list[dict]:
     """Every card visible to student row s, as SPEC 7 list items in list order."""
-    t = today()
     profile = json.loads(s["profile"])
     planned = {r[0] for r in conn.execute("SELECT notice_key FROM plan WHERE student_id = ?", (s["id"],))}
     return [{"key": c["notice_key"], "title": c["title"], "sub": c["sub"], "dept": c["dept"],
              "category": c["category"], "apply_start": c["apply_start"], "apply_end": c["apply_end"],
              "is_new": bool(c["demo_new"]), "planned": c["notice_key"] in planned,
              **judge.judge_card(c, profile)}
-            for c in conn.execute(VISIBLE, (t, t, t, s["revealed_new"]))]
+            for c in visible(conn, s)]
 
 
 def detail(conn, s, item: dict, alt=None) -> dict:
@@ -205,3 +210,45 @@ def notice(key: str, s=Depends(student), conn=Depends(get_conn)):
         free = [i for i in ok if all(r["type"] == "none" for r in i["rows"])]
         alt = min(same or free, key=lambda i: (i["apply_end"], i["key"]), default=None)
     return detail(conn, s, item, alt)
+
+
+@app.get("/api/notices/{key}/raw")
+def raw(key: str, s=Depends(student), conn=Depends(get_conn)):
+    """Raw sheet (SPEC 7 원문 시트): the sources read at interpretation, with each quote marked."""
+    card = next((c for c in visible(conn, s) if c["notice_key"] == key), None)
+    if card is None:
+        raise HTTPException(404, "not in the list")
+    conds = json.loads(card["conditions"])
+    sections = []
+    for r in conn.execute("SELECT * FROM raw_source WHERE notice_key = ? ORDER BY ord, id", (key,)):
+        text = r["text"]
+        quotes = [c["quote"] for c in conds if c.get("quote") and c.get("source_id") == r["id"]]
+        found = sorted({(text.find(q), text.find(q) + len(q)) for q in quotes if q in text})
+        sections.append({"kind": r["kind"], "label": r["label"], "url": r["url"], "text": text,
+                         "highlights": [list(h) for h in found]})
+    return {"path": " → ".join(x["label"] for x in sections), "sections": sections}
+
+
+@app.post("/api/judge")
+def what_if(notice_keys: list[str] = Body(...), overrides: dict = Body({}),
+            s=Depends(student), conn=Depends(get_conn)):
+    """Judge the given visible cards on the profile with overrides laid over it. Saves nothing."""
+    try:
+        check_profile(overrides)  # each key, as PATCH does
+        profile = judge.with_overrides(json.loads(s["profile"]), overrides)
+        check_profile(profile)  # the merged history size
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    cards = {c["notice_key"]: c for c in visible(conn, s)}
+    if missing := [k for k in notice_keys if k not in cards]:
+        raise HTTPException(404, f"not in the list: {missing}")
+    return [judge.judge_card(cards[k], profile) for k in notice_keys]
+
+
+@app.get("/api/ask")
+def ask(field: str | None = None, s=Depends(student), conn=Depends(get_conn)):
+    """Ask-back card (SPEC 7 되묻기 카드) or null. 422 when field has no question template."""
+    try:
+        return judge.ask(visible(conn, s), json.loads(s["profile"]), field)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e

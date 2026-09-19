@@ -397,6 +397,7 @@ CREATE TABLE meta (
 - `[start, end)`이고 끝은 들어가지 않는다. 곧 `text[start:end] == quote`다. 위치는 Python 문자 위치다.
 - 조건의 `source_id`가 그 구역의 `raw_source.id`인 인용만 그 구역에 표시한다.
 - `text`에서 처음 나오는 곳 하나만 쓴다. `quote`가 빈 조건(`unresolved`)은 건너뛴다.
+- 구간은 위치 순서이고, 같은 구간은 한 번만 쓴다. 목록에 없는 카드의 원문 시트는 404다.
 
 **되묻기 카드**
 ```json
@@ -409,6 +410,8 @@ CREATE TABLE meta (
 - `history` 항목은 `field`가 `"history:교내장학 수혜"`이고 선택지는 `[{"label": "예", "value": true}, {"label": "아니오", "value": false}]`다. `unlock`은 숫자 키와 같다. 답은 `PATCH /api/me {"history": {"교내장학 수혜": true}}`로 보낸다(`"history:..."`를 키로 보내면 422).
 - "모르겠어요"는 화면에서 이번 방문 동안 카드만 숨긴다.
 - `?field=`를 주면 그 키 하나로 만든 카드다. 상세의 행에 있는 `field` 값을 그대로 보낸다(`history:{flag}` 포함). 질문 틀(8.1)이 있는 키만 받고, 온보딩 키(`gpa`, `langs`, `major`, `topik`)나 모르는 값은 422다. 그 키가 `missing`인 보이는 공지가 없으면 null이다.
+
+**가정 판정 (`POST /api/judge`).** 응답은 8.1 공지 판정 `{"eligible", "gap", "rows"}`의 배열이고 `notice_keys` 순서다. `overrides`는 빼도 되고(저장된 학생 정보로 판정), PATCH와 같은 검증으로 어기면 422다. `notice_keys`에 목록에 없는 key가 하나라도 있으면 404다.
 
 **학생 정보 검증 (PUT, PATCH).** 어기면 422를 돌려준다.
 - `semesters`: 정수 0~8

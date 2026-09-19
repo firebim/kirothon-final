@@ -161,21 +161,22 @@
 
 ## T07 원문 시트, 가정 판정, 되묻기 API
 
-- [ ] 완료 · 소요 시간:
+- [x] 완료 · 소요 시간: 4분
 
 **설명.** 에이전트가 조건을 어디서 찾았는지 보여주는 원문 시트 API, 대화용 가정 판정 API, 되묻기 카드 API를 만든다.
 
 **읽을 곳** SPEC 7 (원문 시트, 되묻기 카드, `POST /api/judge`), 8.1, 10.1 A7, A10
 
 **완료 조건**
-- [ ] `GET /api/notices/{key}/raw`는 `raw_source`를 `ord` 순서로 돌려준다.
+- [x] `GET /api/notices/{key}/raw`는 `raw_source`를 `ord` 순서로 돌려준다.
   - `path`는 구역 label을 " → "로 이은 것이다.
   - `highlights`는 조건 `quote`가 `text`에서 시작하는 위치와 끝 위치다.
-- [ ] `POST /api/judge`는 `overrides`로 판정만 하고 저장하지 않는다.
-- [ ] `GET /api/ask`는 T05 결과를 그대로 돌려준다. `?field=`를 주면 그 키로 만든 카드이고, 질문 틀이 없는 키는 422다. 되묻기에 답(PATCH)하면 다음 목록에서 `unlock`개 공지의 그 행이 pass나 fail로 정해진다.
+- [x] `POST /api/judge`는 `overrides`로 판정만 하고 저장하지 않는다.
+- [x] `GET /api/ask`는 T05 결과를 그대로 돌려준다. `?field=`를 주면 그 키로 만든 카드이고, 질문 틀이 없는 키는 422다. 되묻기에 답(PATCH)하면 다음 목록에서 `unlock`개 공지의 그 행이 pass나 fail로 정해진다.
 
 **검증**
-- [ ] `pytest -q tests/test_api.py`
+- [x] `pytest -q tests/test_api.py`
+  - (9/20 자동 실행: `kmu-demo.db` 사본으로 확인했다. 3/16 목록 59건의 원문 시트 강조 81개가 인용 81개와 맞고, 되묻기(`gpa_last`, unlock 2)에 답하면 그 2건의 행이 missing에서 pass로 바뀌고, `kyungsang:1818`이 가정 학점 2.8에서 지원 불가, 실제 3.52에서 가능)
 
 **의존** T05, T06 · **파일** `app/main.py`, `tests/test_api.py` · **크기** S
 
