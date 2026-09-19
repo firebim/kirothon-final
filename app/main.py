@@ -1,6 +1,5 @@
 """FastAPI app: the student screen and the /api routes (SPEC 7, 8.2)."""
 import json
-import math
 import os
 import secrets
 from datetime import datetime
@@ -19,9 +18,10 @@ CATEGORIES = ("장학", "인턴·현장실습", "국제교류", "교내활동", 
               "한국어·문화", "창업", "공모전·경진대회", "자격증·어학")  # SPEC 6.3
 # Number keys and their allowed ends (SPEC 7). Each takes a number, a range {"min", "max"}, or null.
 NUMBERS = {"semesters": (0, 8), "grad_year": (2026, 2029), "gpa": (0, 4.5), "topik": (0, 6),
-           "gpa_last": (0, 4.5), "credits_last": (0, None), "credits_total": (0, None),
+           "gpa_last": (0, 4.5), "credits_last": (0, 30), "credits_total": (0, 250),
            "income_bracket": (0, 10), "admission_year": (2000, 2026)}
-INTEGERS = {"semesters", "topik"}  # plain integers only, no ranges
+REALS = {"gpa", "gpa_last"}  # every other number key takes integers only (range ends too)
+NO_RANGE = {"semesters", "topik"}
 SCORES = {"TOEIC": (10, 990), "TOEFL iBT": (0, 120), "TOEIC Speaking": (0, 200), "IELTS": (0, 9)}
 CHOICES = {"status": ("재학", "휴학", "졸업예정"), "grad_term": ("2월", "8월")}
 PROFILE_KEYS = {*NUMBERS, *CHOICES, "major", "langs", "interests", "history"}  # SPEC 6.4
@@ -56,10 +56,11 @@ def student(x_student_id: str | None = Header(None), conn=Depends(get_conn)):
     return row
 
 
-def number_ok(v, lo, hi, integer=False) -> bool:
+def number_ok(v, lo, hi, integer: bool) -> bool:
+    """lo <= v <= hi for a JSON number. NaN, infinities and huge ints fail the comparison itself."""
     if isinstance(v, bool) or not isinstance(v, int if integer else (int, float)):
         return False
-    return math.isfinite(v) and lo <= v and (hi is None or v <= hi)  # isfinite: credits has no top
+    return lo <= v <= hi
 
 
 def score_ok(test, score) -> bool:
@@ -85,11 +86,13 @@ def check_profile(p: dict) -> None:
         v = p.get(k)
         if v is None:
             continue
-        if isinstance(v, dict) and k not in INTEGERS:
+        integer = k not in REALS
+        if isinstance(v, dict) and k not in NO_RANGE:
             ends = [x for x in (v.get("min"), v.get("max")) if x is not None]
-            ok = set(v) == {"min", "max"} and all(number_ok(x, lo, hi) for x in ends) and ends == sorted(ends)
+            ok = set(v) == {"min", "max"} and all(number_ok(x, lo, hi, integer) for x in ends) \
+                and ends == sorted(ends)
         else:
-            ok = number_ok(v, lo, hi, k in INTEGERS)
+            ok = number_ok(v, lo, hi, integer)
         if not ok:
             raise ValueError(f"invalid {k}")
     for k, allowed in CHOICES.items():
