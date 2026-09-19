@@ -177,13 +177,14 @@ def check_eligibility(conn, s, args):
 
 
 def get_plan(conn, s, args):
-    plan = conn.execute("SELECT c.notice_key, c.title, c.apply_end FROM plan p"
-                        " JOIN card c ON c.notice_key = p.notice_key"
-                        " WHERE p.student_id = ? ORDER BY c.apply_end, c.notice_key", (s["id"],)).fetchall()
-    left = conn.execute("SELECT t.notice_key, t.title, t.due FROM task_template t"
-                        " JOIN plan p ON p.notice_key = t.notice_key AND p.student_id = ?"
-                        " LEFT JOIN task_done d ON d.task_id = t.id AND d.student_id = p.student_id"
-                        " WHERE d.task_id IS NULL ORDER BY t.due, t.ord", (s["id"],)).fetchall()
+    cards = {c["notice_key"]: c for c in scope(conn, s)}  # a planned card later hidden or linked drops out
+    planned = [r[0] for r in conn.execute("SELECT notice_key FROM plan WHERE student_id = ?", (s["id"],))]
+    plan = sorted((cards[k] for k in planned if k in cards), key=lambda c: (c["apply_end"] or "", c["notice_key"]))
+    left = [t for t in conn.execute("SELECT t.notice_key, t.title, t.due FROM task_template t"
+                                    " JOIN plan p ON p.notice_key = t.notice_key AND p.student_id = ?"
+                                    " LEFT JOIN task_done d ON d.task_id = t.id AND d.student_id = p.student_id"
+                                    " WHERE d.task_id IS NULL ORDER BY t.due, t.ord", (s["id"],))
+            if t["notice_key"] in cards]
     out = [{"key": p["notice_key"], "title": p["title"], "apply_end": p["apply_end"],
             "tasks_left": [{"title": t["title"], "due": t["due"]} for t in left if t["notice_key"] == p["notice_key"]]}
            for p in plan]
@@ -314,8 +315,9 @@ async def stream(s, question: str):
     if not allow(s["id"]):
         yield ndjson(ERROR)
         return
-    conn = db.connect()  # its own connection: the stream outlives the request's dependencies
+    conn = None
     try:
+        conn = db.connect()  # its own connection: the stream outlives the request's dependencies
         async with asyncio.timeout(TIMEOUT):
             async for event in run(conn, s, question):
                 yield ndjson(event)
@@ -323,7 +325,8 @@ async def stream(s, question: str):
         logger.exception("chat failed: %r", question)
         yield ndjson(ERROR)
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 @router.post("/api/chat")

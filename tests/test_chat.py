@@ -1,6 +1,8 @@
 """Ask agent and /api/chat (SPEC 8.4, 10.1 C1-C9). The LLM is a fake that returns set replies in order."""
 import asyncio
 import json
+import sqlite3
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -15,9 +17,9 @@ GPA3 = {"id": "c1", "type": "gpa", "label": "평균 학점", "need": "3.0 이상
         "params": {"min": 3.0, "scope": "cumulative"}, "source_id": 1, "quote": "3.0 이상"}
 
 
-def add_card(conn, key, title, raw="", apply_end="2026-03-20", conds=(), **cols):
+def add_card(conn, key, title, raw="", apply_end="2026-03-20", conds=(), posted="2026-03-02", **cols):
     conn.execute("INSERT INTO notice VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                 (key, "hq", "hq", f"https://x/{key}", title, "2026-03-02", None, raw, "[]", "h", "2026-09-16"))
+                 (key, "hq", "hq", f"https://x/{key}", title, posted, None, raw, "[]", "h", "2026-09-16"))
     row = {"notice_key": key, "title": title, "sub": "부제", "dept": "국제교류팀", "category": "국제교류",
            "apply_end": apply_end, "conditions": json.dumps(list(conds), ensure_ascii=False),
            "fields": json.dumps([["제출 서류", "신청서"]], ensure_ascii=False), "check_ok": 1,
@@ -41,6 +43,11 @@ def conn(tmp_path, monkeypatch):
     add_card(c, "hq:4", "봄 캠프", "곧 시작", apply_start="2026-03-17", apply_end="2026-03-30")
     add_card(c, "hq:5", "글로벌 버디", "교환학생과 함께하는 활동", apply_end="2026-03-18")
     add_card(c, "hq:6", "점검 전 교환학생", "미점검", check_ok=None)
+    # Out of the tools' scope too, though open and matching "교환학생" (see OUT_OF_SCOPE).
+    add_card(c, "hq:7", "숨긴 교환학생", hidden=1)
+    add_card(c, "hq:8", "연결된 교환학생", linked_to="hq:1")
+    add_card(c, "hq:9", "내일 올라올 교환학생", posted="2026-03-17")
+    add_card(c, "hq:10", "새 교환학생 모집", apply_end="2026-03-25", demo_new=1)  # until revealed
     c.execute("INSERT INTO student (id, profile, created_at) VALUES ('s1', ?, '2026-03-16')",
               (json.dumps(PROFILE, ensure_ascii=False),))
     c.commit()
@@ -93,6 +100,53 @@ def test_c1_empty_search_gives_open_cards_by_deadline(conn):
     assert all(h["open"] for h in hits) and detail == "카드 3건"
 
 
+def test_c1_empty_search_caps_at_five_and_counts_a_start_of_today(conn):
+    add_card(conn, "hq:11", "오늘 시작", apply_start="2026-03-16", apply_end="2026-03-17")
+    for i, end in enumerate(["2026-03-21", "2026-03-22", "2026-03-23"]):
+        add_card(conn, f"hq:2{i}", f"추가 {i}", apply_end=end)
+    assert chat.search_notices(conn, student(conn), {"query": ""})[2] == ["hq:2", "hq:11", "hq:5", "hq:1", "hq:20"]
+
+
+OUT_OF_SCOPE = ["hq:7", "hq:8", "hq:9", "hq:10"]  # hidden, linked, posted tomorrow, unrevealed demo_new
+
+
+def test_every_tool_sees_only_the_scope(conn):
+    for k in ["hq:1"] + OUT_OF_SCOPE:
+        conn.execute("INSERT INTO plan VALUES ('s1', ?, '2026-03-16')", (k,))
+        conn.execute("INSERT INTO task_template (notice_key, ord, title, due) VALUES (?, 1, '신청서', '2026-03-18')",
+                     (k,))
+    conn.commit()
+    s = student(conn)
+    seen = set(chat.search_notices(conn, s, {"query": "교환학생"})[2] + chat.search_notices(conn, s, {"query": ""})[2]
+               + chat.check_eligibility(conn, s, {})[2])
+    assert seen and not seen & set(OUT_OF_SCOPE)
+    with pytest.raises(ValueError):
+        chat.check_eligibility(conn, s, {"notice_keys": OUT_OF_SCOPE})
+    assert chat.get_plan(conn, s, {})[1:] == ("계획 1개 · 남은 할 일 1개", ["hq:1"])
+
+    conn.execute("UPDATE student SET revealed_new = 1")
+    conn.commit()
+    s = student(conn)
+    assert "hq:10" in chat.search_notices(conn, s, {"query": "교환학생"})[2]
+    assert "hq:10" in chat.check_eligibility(conn, s, {})[2]
+    assert chat.check_eligibility(conn, s, {"notice_keys": ["hq:10"]})[1] == "지원 가능"
+    assert chat.get_plan(conn, s, {})[1:] == ("계획 2개 · 남은 할 일 2개", ["hq:1", "hq:10"])
+
+
+@pytest.mark.parametrize("keys", [[], [f"hq:{i}" for i in range(11)], ["zz:1", "zz:2"], [1]])
+def test_check_eligibility_rejects_bad_keys(conn, keys):  # 0, 11, all unknown, not strings
+    with pytest.raises(ValueError):
+        chat.check_eligibility(conn, student(conn), {"notice_keys": keys})
+
+
+def test_check_eligibility_details_and_not_found(conn):
+    result, detail, keys = chat.check_eligibility(conn, student(conn), {"notice_keys": ["hq:1", "zz:1", "hq:7"]})
+    assert result["not_found"] == ["zz:1", "hq:7"] and keys == ["hq:1"] and detail == "지원 가능"
+    _, detail, _ = chat.check_eligibility(conn, student(conn), {"notice_keys": ["hq:1", "hq:2", "hq:5"],
+                                                                 "overrides": {"gpa": 2.8}})
+    assert detail == "3건 중 2건 지원 가능"
+
+
 def test_search_weights_title_and_keeps_closed_cards_marked(conn):
     hits, _, keys = chat.search_notices(conn, student(conn), {"query": "교환학생", "category": "없는 분야"})
     assert set(keys[:2]) == {"hq:1", "hq:3"} and "hq:5" in keys and "hq:6" not in keys
@@ -129,6 +183,31 @@ def test_c3_refs_keep_only_listed_keys_from_tool_results(conn, monkeypatch):
     assert ans["src"] == "국제교류팀 공지 · 3월 2일"
 
 
+def test_src_is_the_search_for_two_refs(conn, monkeypatch):
+    events, _ = run(conn, monkeypatch, [tool("search_notices", query=""), said(refs=["hq:1", "hq:2"])])
+    assert [r["key"] for r in events[-1]["refs"]] == ["hq:1", "hq:2"] and events[-1]["src"] == "공지 통합 검색"
+
+
+def test_step_fields(conn, monkeypatch):
+    conn.execute("UPDATE student SET profile = ?", (json.dumps(PROFILE | {"gpa": 3.5}, ensure_ascii=False),))
+    conn.execute("INSERT INTO plan VALUES ('s1', 'hq:1', '2026-03-16')")
+    conn.executemany("INSERT INTO task_template (id, notice_key, ord, title, due) VALUES (?, 'hq:1', ?, ?, '2026-03-18')",
+                     [(1, 1, "성적증명서"), (2, 2, "신청서")])
+    conn.execute("INSERT INTO task_done VALUES ('s1', 1)")
+    conn.commit()
+    replies = [tool("search_notices", query="교환학생", category=None), tool("get_profile"), tool("get_plan"), said()]
+
+    async def slow(messages):
+        await asyncio.sleep(0.05)
+        return {"text": json.dumps(replies.pop(0), ensure_ascii=False)}
+    monkeypatch.setattr(llm, "chat", slow)
+    search, profile, plan, _ = asyncio.run(collect(conn, "내 계획 알려줘"))
+    assert search["arg"] == 'query="교환학생"' and profile["arg"] == ""  # null arguments are dropped
+    assert all(e["ms"] >= 30 for e in (search, profile, plan))  # from the LLM call to the tool's end
+    assert profile["detail"] == "5학기 이수 · 평균 3.50"
+    assert (plan["title"], plan["detail"]) == ("내 계획 불러오기", "계획 1개 · 남은 할 일 1개")
+
+
 def test_c4_repeated_call_is_not_run_but_counts(conn, monkeypatch):
     events, calls = run(conn, monkeypatch, [tool("search_notices", query="교환학생"),
                                             tool("search_notices", query="교환학생", category=None),
@@ -143,15 +222,19 @@ def test_c5_last_call_says_so_and_budget_ends_in_a_miss(conn, monkeypatch):
     events, calls = run(conn, monkeypatch, [tool("search_notices", query="a"), tool("search_notices", query="b"),
                                             tool("get_profile"), tool("get_plan"), tool("search_notices", query="c")])
     assert len(calls) == 5 and [e["type"] for e in events] == ["step"] * 4 + ["answer"]
-    assert chat.LAST in calls[4][2]["content"] and chat.LAST not in calls[3][2]["content"]
+    last = calls[4][2]["content"]
+    assert "이번이 마지막 답이다" in last and "도구를 부르지 말" in last  # SPEC 8.4 wording
+    assert "이번이 마지막 답" not in calls[3][2]["content"]
     assert events[2]["detail"] == "5학기 이수 · 평균 3.52" and events[3]["detail"] == "계획 0개 · 남은 할 일 0개"
     assert events[-1] == {"type": "answer", "text": "공지에서 찾을 수 없어요", "refs": [], "src": "공지 통합 검색",
                           "confirm_update": None}
     assert misses(conn) == [("s1", "교환학생 공지 있어?")]
 
 
-def test_c6_non_string_tool_goes_back_as_a_bad_tool(conn, monkeypatch):
-    events, calls = run(conn, monkeypatch, [{"tool": ["search_notices"], "args": {}}, said()])
+@pytest.mark.parametrize("bad", [{"tool": ["search_notices"], "args": {}}, {"tool": "find_everything", "args": {}},
+                                 {"tool": "search_notices", "args": "교환학생"}])
+def test_c6_bad_tool_goes_back_to_the_model(conn, monkeypatch, bad):
+    events, calls = run(conn, monkeypatch, [bad, said()])
     assert [e["type"] for e in events] == ["answer"] and events[0]["text"] == "있어요."
     assert "오류" in calls[1][2]["content"]
 
@@ -161,6 +244,17 @@ def test_broken_json_is_retried_once(conn, monkeypatch):
     events, calls = run(conn, monkeypatch, [fenced, "JSON이 아니에요", said()])
     assert [e["type"] for e in events] == ["step", "answer"] and len(calls) == 3
     assert "JSON 객체가 아니었다" in calls[2][2]["content"]
+
+
+def test_a_good_output_resets_the_broken_count(conn, monkeypatch):
+    events, calls = run(conn, monkeypatch, ["깨짐", tool("get_profile"), "또 깨짐", said()])
+    assert [e["type"] for e in events] == ["step", "answer"] and events[-1]["text"] == "있어요." and len(calls) == 4
+
+
+def test_broken_outputs_count_toward_the_budget(conn, monkeypatch):
+    events, calls = run(conn, monkeypatch, [tool("search_notices", query="a"), "깨짐", tool("search_notices", query="b"),
+                                            "깨짐", tool("get_profile"), said()])
+    assert len(calls) == 5 and events[-1]["text"] == chat.MISS
 
 
 @pytest.mark.parametrize("first", ["{broken", '{"x": 1}'])
@@ -245,6 +339,13 @@ def test_chat_needs_a_student(client):
 
 
 def test_no_llm_key_is_one_error_event(client):  # conftest empties the key
+    assert post(client) == [{"type": "error", "text": "잠시 후 다시 물어봐 주세요"}]
+
+
+def test_db_failure_is_one_error_event(client, monkeypatch):
+    def unavailable():
+        raise sqlite3.OperationalError("unable to open database file")
+    monkeypatch.setattr(chat, "db", SimpleNamespace(connect=unavailable))  # the stream's own connection only
     assert post(client) == [chat.ERROR]
 
 
@@ -291,6 +392,8 @@ def test_c8_at_most_three_llm_calls_at_once(conn, monkeypatch):
         return {"text": json.dumps(said())}
     monkeypatch.setattr(llm, "chat", slow)
 
+    assert chat.llm_slots._value == 3  # the production limit; a fresh one below binds to this loop
+
     async def four():
         monkeypatch.setattr(chat, "llm_slots", asyncio.Semaphore(3))
         return await asyncio.gather(*(collect(conn, f"질문 {i}") for i in range(4)))
@@ -304,5 +407,8 @@ def test_c9_sixth_question_in_a_minute_waits_for_the_window(client, monkeypatch)
     for _ in range(5):
         assert post(client)[-1]["type"] == "answer"
     assert post(client) == [chat.ERROR] and len(calls) == 5  # no LLM call
-    chat.recent["s1"] = [t - 61 for t in chat.recent["s1"]]  # 61 s later
+    chat.recent["s1"] = [t - 59 for t in chat.recent["s1"]]  # 59 s later: still inside the window
+    assert post(client) == [chat.ERROR] and len(calls) == 5
+    assert len(chat.recent["s1"]) == 5  # the two refused questions were not counted
+    chat.recent["s1"] = [t - 2 for t in chat.recent["s1"]]  # 61 s later
     assert post(client)[-1]["type"] == "answer" and len(calls) == 6
