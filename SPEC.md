@@ -635,7 +635,7 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 - 없는 도구나 잘못된 인자(검증에 걸린 `overrides` 포함)는 오류 문구를 도구 결과 자리에 넣고 다시 부른다. 예산에 세고 `step`은 보내지 않는다.
 
 - **같은 호출 반복:** 모델이 이미 결과가 있는 도구·인자를 다시 부르면 실행하지 않고, "이미 결과가 있다, 다음은 방금 검색한 key로 check_eligibility(검색 전이면 빈 검색) 또는 답"을 system 메시지에 넣는다. 예산에는 센다.
-- **마지막 호출:** 5번째 호출의 system 메시지에는 "이번이 마지막 답이다, 도구를 부르지 말라"를 넣는다.
+- **마지막 호출:** 5번째 호출의 system 메시지에는 "이번이 마지막 답이다, 도구를 부르지 말라"를 넣는다. 그래도 도구를 부르면 실행하지 않고 답이 없는 것으로 친다.
 
 **도구.** 결과는 짧게 잘라 system 메시지에 붙인다.
 
@@ -646,7 +646,7 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 | `check_eligibility(notice_keys, overrides?)` | `judge` 호출. 가정 질문은 overrides로 | 조건 대조 |
 | `get_plan()` | 계획한 카드와 남은 할 일 | 내 계획 불러오기 |
 
-- **조회 범위:** `check_ok = 1`, `hidden = 0`, `linked_to IS NULL`, 게시일 ≤ 오늘인 카드. `demo_new`는 공개한 학생만 본다. `open`은 목록의 신청 기간 조건을 만족하는지다. `search_notices`는 모르는 category를 무시하고, query가 비면 열린 공지를 마감순으로 준다. `check_eligibility`의 `overrides`는 `PATCH /api/me`와 같은 검증을 거친다.
+- **조회 범위:** `check_ok = 1`, `hidden = 0`, `linked_to IS NULL`, 게시일 ≤ 오늘인 카드. `demo_new`는 공개한 학생만 본다. `open`은 목록의 신청 기간 조건을 만족하는지다. `search_notices`는 모르는 category를 무시하고, query가 비면 열린 공지를 마감순으로 5건 준다. `check_eligibility`의 `overrides`는 `PATCH /api/me`와 같은 검증을 거친다. `notice_keys`는 1~10개이고, 범위 밖 key는 결과의 `not_found`에 적는다. 모두 범위 밖이면 잘못된 인자다.
 - **정보 수정:** 도구로 두지 않는다. `confirm_update`가 오면 화면에 "바꾸기" 버튼을 띄우고, 학생이 누르면 `PATCH /api/me`를 보낸 뒤 목록을 다시 받는다(decisions 21번).
 - **첨부:** 대화에서 첨부를 읽지 않는다. 카드와 원문 저장본만 조회한다.
 

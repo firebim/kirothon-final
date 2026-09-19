@@ -1,0 +1,257 @@
+"""Ask agent (SPEC 8.4), the only agent that runs inside the app. Per question the LLM picks a
+tool, code runs it against the cards and the judge, and rules check the answer.
+The /api/chat route and its limits (T14) sit on top of run()."""
+import json
+import math
+import re
+import time
+from collections import Counter
+from datetime import datetime
+
+from app import judge, llm
+from app.main import CATEGORIES, check_profile, items, today
+
+BUDGET = 5  # LLM calls per question
+MISS = "공지에서 찾을 수 없어요"
+# ponytail: each tool result is cut at a fixed length to stay far below max_input,
+# measure the real token counts and cut by tokens if answers lose needed detail.
+RESULT_CHARS = 3000
+K1, B = 1.5, 0.75  # BM25
+
+SYSTEM = """너는 국민대학교 학생의 질문에 학교 공지로 답하는 도우미다. 오늘은 {today}이다.
+매번 JSON 객체 하나만 출력한다. 앞뒤에 다른 글자를 쓰지 않는다.
+
+도구를 부를 때: {"tool": "도구 이름", "args": {...}}
+- search_notices(query, category): 공지 검색. 상위 5건과 모집 중 여부(open)를 준다. query가 비면 모집 중인 공지를 마감순으로 준다. category는 null이거나 {categories} 중 하나다.
+- get_profile(): 학생 정보.
+- check_eligibility(notice_keys, overrides): 공지 key 목록의 지원 자격 판정. "학점이 3.2라면?" 같은 가정은 overrides에 학생 정보 키로 넣는다(예: {"gpa": 3.2}). 저장하지 않는다.
+- get_plan(): 학생이 계획에 넣은 공지와 남은 할 일.
+
+답할 때: {"answer": "학생에게 할 말", "refs": ["답에 쓴 공지 key"], "found": true}
+- 지원 자격(된다, 안 된다, 무엇이 부족하다)은 check_eligibility 결과로만 말한다. 추측하지 않는다.
+- refs에는 이번 도구 결과에 나온 key만 넣는다.
+- 도구 결과로 답할 수 없으면 {"answer": "", "refs": [], "found": false}를 낸다.
+- 학생이 자기 정보가 달라졌다고 하면 바로 바꾸지 말고 {"answer": "학점을 3.8로 바꿀까요?", "confirm_update": {"gpa": 3.8}, "refs": [], "found": true}처럼 묻는다.
+- 학생 정보 키: status(재학|휴학|졸업예정), semesters(마친 학기 수), major, gpa(누적 평점), gpa_last(직전 학기 평점), credits_last, credits_total, income_bracket(소득 분위 0~10), admission_year, langs({"TOEIC": "850"}), topik(0~6), history({"교내장학 수혜": true}).
+- answer는 해요체 한국어로 두세 문장이다. 날짜는 "3월 20일"처럼 쓴다.""".replace("{categories}", ", ".join(CATEGORIES))
+NEXT = "다음 JSON 객체 하나를 내라."
+LAST = "이번이 마지막 답이다. 도구를 부르지 말고 답 JSON을 내라."
+
+# Cards every tool sees: checked, shown, representative, posted by today; demo_new once revealed.
+SCOPE = """
+SELECT c.* FROM card c JOIN notice n ON n.key = c.notice_key
+WHERE c.check_ok = 1 AND c.hidden = 0 AND c.linked_to IS NULL
+  AND n.posted_date <= ? AND (c.demo_new = 0 OR ? = 1)
+ORDER BY c.notice_key
+"""
+
+
+def scope(conn, s) -> list[dict]:
+    """Cards in the tools' range, each with open = the list's apply-period rule (SPEC 7)."""
+    t = today()
+    cards = [dict(r) for r in conn.execute(SCOPE, (t, s["revealed_new"]))]
+    for c in cards:
+        c["open"] = c["apply_end"] is not None and c["apply_end"] >= t \
+            and (c["apply_start"] is None or c["apply_start"] <= t)
+    return cards
+
+
+def brief(c: dict) -> dict:
+    """What the model sees of a card. Short, since it goes into a system message."""
+    return {"key": c["notice_key"], "title": c["title"], "sub": c["sub"], "dept": c["dept"],
+            "category": c["category"], "apply_start": c["apply_start"], "apply_end": c["apply_end"],
+            "open": c["open"], "conditions": [f"{x['label']} {x['need']}" for x in json.loads(c["conditions"])],
+            "summary": " / ".join(f"{k}: {v}" for k, v in json.loads(c["fields"]))[:200]}
+
+
+def bigrams(text: str) -> list[str]:
+    t = re.sub(r"\s+", "", text.lower())
+    return [t[i:i + 2] for i in range(len(t) - 1)]
+
+
+def rank(conn, cards: list[dict], terms: set) -> list[dict]:
+    """BM25 over character bigrams: title three times, then sub, summary (fields), raw text."""
+    raw = {}
+    for key, text in conn.execute("SELECT notice_key, text FROM raw_source ORDER BY notice_key, ord"):
+        raw[key] = raw.get(key, "") + " " + text
+    docs = []
+    for c in cards:
+        summary = " ".join(" ".join(f) for f in json.loads(c["fields"]))
+        docs.append(Counter(bigrams(c["title"]) * 3 + bigrams(c["sub"]) + bigrams(summary)
+                            + bigrams(raw.get(c["notice_key"], ""))))
+    lens = [sum(d.values()) for d in docs]
+    avg = sum(lens) / len(lens) if lens else 1
+    idf = {t: math.log(1 + (len(docs) - n + 0.5) / (n + 0.5))
+           for t in terms for n in [sum(t in d for d in docs)]}
+    scores = [sum(idf[t] * d[t] * (K1 + 1) / (d[t] + K1 * (1 - B + B * dl / avg)) for t in terms if d[t])
+              for d, dl in zip(docs, lens)]
+    return [c for sc, c in sorted(zip(scores, cards), key=lambda x: -x[0]) if sc > 0]
+
+
+# Tools: fn(conn, s, args) -> (result for the model, step detail, notice keys in the result).
+# A ValueError is a bad argument; its text goes back to the model.
+
+def search_notices(conn, s, args):
+    query, category = args.get("query") or "", args.get("category")
+    if not isinstance(query, str):
+        raise ValueError("query는 문자열이어야 한다")
+    cards = scope(conn, s)
+    if category in CATEGORIES:  # an unknown category is ignored
+        cards = [c for c in cards if c["category"] == category]
+    terms = set(bigrams(query))
+    if terms:
+        hits = rank(conn, cards, terms)
+    else:
+        hits = sorted((c for c in cards if c["open"]), key=lambda c: (c["apply_end"], c["notice_key"]))
+    hits = [brief(c) for c in hits[:5]]
+    return hits, f"카드 {len(hits)}건", [h["key"] for h in hits]
+
+
+def get_profile(conn, s, args):
+    p = json.loads(s["profile"])
+    parts = []
+    if p.get("semesters") is not None:
+        parts.append(f"{p['semesters']}학기 이수")
+    if p.get("gpa") is not None:
+        parts.append(f"평균 {judge.shown(p['gpa'], gpa=True)}")
+    return p, " · ".join(parts) or "입력한 정보 없음", []
+
+
+def check_eligibility(conn, s, args):
+    keys, overrides = args.get("notice_keys"), args.get("overrides")
+    if isinstance(keys, str):
+        keys = [keys]
+    if not (isinstance(keys, list) and 0 < len(keys) <= 10 and all(isinstance(k, str) for k in keys)):
+        raise ValueError("notice_keys는 공지 key 1~10개의 배열이어야 한다")
+    profile = json.loads(s["profile"])
+    if overrides is not None:
+        if not isinstance(overrides, dict) or not isinstance(overrides.get("history", {}), dict):
+            raise ValueError("overrides는 학생 정보 키의 객체여야 한다")
+        profile = judge.with_overrides(profile, overrides)
+        check_profile(profile)  # the PATCH /api/me rules
+    cards = {c["notice_key"]: c for c in scope(conn, s)}
+    found = [cards[k] for k in dict.fromkeys(keys) if k in cards]
+    if not found:
+        raise ValueError(f"없는 공지 key다: {', '.join(keys)}")
+    out = []
+    for c in found:
+        j = judge.judge_card(c, profile)
+        out.append({"key": c["notice_key"], "title": c["title"], "open": c["open"],
+                    "eligible": j["eligible"], "gap": j["gap"],
+                    "rows": [{k: r[k] for k in ("label", "need", "status", "have", "gap")} for r in j["rows"]]})
+    if len(out) == 1:
+        detail = "지원 가능" if out[0]["eligible"] else out[0]["gap"]
+    else:
+        detail = f"{len(out)}건 중 {sum(x['eligible'] for x in out)}건 지원 가능"
+    return ({"results": out, "not_found": [k for k in keys if k not in cards]}, detail,
+            [x["key"] for x in out])
+
+
+def get_plan(conn, s, args):
+    plan = conn.execute("SELECT c.notice_key, c.title, c.apply_end FROM plan p"
+                        " JOIN card c ON c.notice_key = p.notice_key"
+                        " WHERE p.student_id = ? ORDER BY c.apply_end, c.notice_key", (s["id"],)).fetchall()
+    left = conn.execute("SELECT t.notice_key, t.title, t.due FROM task_template t"
+                        " JOIN plan p ON p.notice_key = t.notice_key AND p.student_id = ?"
+                        " LEFT JOIN task_done d ON d.task_id = t.id AND d.student_id = p.student_id"
+                        " WHERE d.task_id IS NULL ORDER BY t.due, t.ord", (s["id"],)).fetchall()
+    out = [{"key": p["notice_key"], "title": p["title"], "apply_end": p["apply_end"],
+            "tasks_left": [{"title": t["title"], "due": t["due"]} for t in left if t["notice_key"] == p["notice_key"]]}
+           for p in plan]
+    return out, f"계획 {len(out)}개 · 남은 할 일 {len(left)}개", [p["key"] for p in out]
+
+
+TOOLS = {"search_notices": ("공지 검색", search_notices), "get_profile": ("내 정보 불러오기", get_profile),
+         "check_eligibility": ("조건 대조", check_eligibility), "get_plan": ("내 계획 불러오기", get_plan)}
+
+
+def read_json(text: str):
+    """The first {...} in the model's text, prose and code fences around it ignored.
+    None when there is none or it has none of tool, answer, found: a broken output."""
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            obj, _ = dec.raw_decode(text, m.start())
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return obj if {"tool", "answer", "found"} & obj.keys() else None
+    return None
+
+
+def miss(conn, s, question: str) -> dict:
+    with conn:
+        conn.execute("INSERT INTO chat_miss (student_id, question, created_at) VALUES (?, ?, ?)",
+                     (s["id"], question, datetime.now().isoformat(timespec="seconds")))
+    return {"type": "answer", "text": MISS, "refs": [], "src": "공지 통합 검색", "confirm_update": None}
+
+
+def answer(conn, s, question: str, obj: dict, seen: set) -> dict:
+    """The answer event. refs keep only keys from this question's tool results that are in the list."""
+    text = obj.get("answer")
+    if obj.get("found") is False or not isinstance(text, str) or not text.strip():
+        return miss(conn, s, question)
+    listed = {i["key"]: i for i in items(conn, s)}
+    wanted = obj.get("refs") if isinstance(obj.get("refs"), list) else []
+    refs = [listed[k] for k in dict.fromkeys(k for k in wanted if isinstance(k, str)) if k in seen and k in listed]
+    src = "공지 통합 검색"
+    if len(refs) == 1:
+        d = conn.execute("SELECT posted_date FROM notice WHERE key = ?", (refs[0]["key"],)).fetchone()[0]
+        src = f"{refs[0]['dept']} 공지 · {int(d[5:7])}월 {int(d[8:10])}일"
+    update = obj.get("confirm_update")  # passed on unsaved; the screen's 바꾸기 button PATCHes it
+    return {"type": "answer", "text": text, "refs": refs, "src": src,
+            "confirm_update": update if isinstance(update, dict) else None}
+
+
+async def run(conn, s, question: str):
+    """Answer one question: yields a step event per executed tool, then one answer event.
+    LLM failures (RuntimeError, httpx.HTTPError) propagate; the route turns them into an error event."""
+    head = [{"role": "system", "content": SYSTEM.replace("{today}", today())},
+            {"role": "user", "content": question}]
+    log, done, seen, searched, broken = [], {}, set(), [], 0
+    for call in range(1, BUDGET + 1):
+        start = time.monotonic()
+        tail = "이번 질문의 도구 호출과 결과:\n" + ("\n\n".join(log) or "없음") \
+            + "\n\n" + (LAST if call == BUDGET else NEXT)
+        out = await llm.chat(head + [{"role": "system", "content": tail}])
+        obj = read_json(out["text"])
+        if obj is None:
+            broken += 1
+            if broken == 2:
+                break
+            log.append(f"{call}. 출력이 JSON 객체가 아니었다. JSON 객체 하나만 내라.")
+            continue
+        broken = 0
+        name = obj.get("tool")
+        if name is None:
+            yield answer(conn, s, question, obj, seen)
+            return
+        if call == BUDGET:
+            break
+        args = obj.get("args") or {}
+        shown = {k: v for k, v in args.items() if v is not None} if isinstance(args, dict) else args
+        entry = f"{call}. {json.dumps({'tool': name, 'args': shown}, ensure_ascii=False)}"
+        if not isinstance(name, str) or name not in TOOLS or not isinstance(args, dict):
+            log.append(f"{entry}\n오류: 없는 도구이거나 args가 객체가 아니다. 도구: {', '.join(TOOLS)}")
+            continue
+        sig = (name, json.dumps(shown, sort_keys=True, ensure_ascii=False))
+        if sig in done:
+            hint = (f"방금 검색한 key({', '.join(searched)})로 check_eligibility를 부르거나" if searched
+                    else 'search_notices를 빈 검색(query "")으로 부르거나')
+            log.append(f"{entry}\n이미 결과가 있다({done[sig]}번). 다음은 {hint} 답을 내라.")
+            continue
+        title, fn = TOOLS[name]
+        try:
+            result, detail, keys = fn(conn, s, args)
+        except ValueError as e:
+            log.append(f"{entry}\n오류: {e}")
+            continue
+        done[sig] = call
+        seen.update(keys)
+        if name == "search_notices":
+            searched = keys
+        log.append(f"{entry}\n결과: {json.dumps(result, ensure_ascii=False)[:RESULT_CHARS]}")
+        yield {"type": "step", "title": title, "tool": name,
+               "arg": ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in shown.items()),
+               "detail": detail, "ms": round((time.monotonic() - start) * 1000)}
+    yield miss(conn, s, question)
