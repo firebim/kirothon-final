@@ -184,21 +184,22 @@
 
 ## T08 계획, 할 일, 알림, 새 공지 API
 
-- [ ] 완료 · 소요 시간:
+- [x] 완료 · 소요 시간: 4분
 
 **설명.** 학생별 상태를 바꾸는 나머지 API다. 계획 넣기·빼기, 할 일 체크, 알림, 새 공지 공개를 만든다.
 
 **읽을 곳** SPEC 7 (표, 알림 `kind`), 8.1 (알림), 8.2, 10.1 A5, A6, A8, A13(알림)
 
 **완료 조건**
-- [ ] 다음 API가 7절대로 동작한다: `GET·POST·DELETE /api/plan`, `PUT /api/tasks/{id}`. 지원 불가 공지를 계획에 넣으면 409다. `/api/plan`의 상세는 `alt`가 null이다.
-- [ ] `GET /api/alerts`는 T05 알림을 `kind`와 함께 돌려준다.
-- [ ] `POST /api/reveal-new`는 그 학생에게만 `demo_new` 카드를 공개한다. 두 번째 호출은 빈 배열이다. 다른 학생의 목록은 바뀌지 않는다.
+- [x] 다음 API가 7절대로 동작한다: `GET·POST·DELETE /api/plan`, `PUT /api/tasks/{id}`. 지원 불가 공지를 계획에 넣으면 409다. `/api/plan`의 상세는 `alt`가 null이다.
+- [x] `GET /api/alerts`는 T05 알림을 `kind`와 함께 돌려준다.
+- [x] `POST /api/reveal-new`는 그 학생에게만 `demo_new` 카드를 공개한다. 두 번째 호출은 빈 배열이다. 다른 학생의 목록은 바뀌지 않는다.
 
 **검증**
-- [ ] `pytest -q tests/test_api.py`
+- [x] `pytest -q tests/test_api.py`
   - 계획 넣기(409 포함) → 할 일 체크 → 새로고침 뒤에도 유지되는지 확인한다.
   - 학생 둘이 서로 독립인지 확인한다.
+  - (9/20 자동 실행: `kmu-demo.db` 사본으로 확인했다. 지원 불가 카드 409, 지원 가능 3건 계획 → 마감순·`alt` null, 할 일 체크가 다시 받아도 남고 다른 학생에게는 안 보임, 새 공지 공개 1건(`hq_cat8:11542`)·두 번째는 빈 배열·다른 학생 목록에 NEW 없음, 알림 `new`, `deadline` 순서. `today` 알림은 테스트로만 확인: 3/16이 기한인 할 일은 `biz:5243`, `hq_cat8:11442`에만 있고 둘 다 `unresolved`뿐이라 누구도 계획에 넣을 수 없다. 시연에서 "오늘 할 일" 알림은 안 나온다)
 
 **의존** T05, T06 · **파일** `app/main.py`, `tests/test_api.py` · **크기** S
 

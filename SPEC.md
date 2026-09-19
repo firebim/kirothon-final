@@ -413,6 +413,8 @@ CREATE TABLE meta (
 
 **가정 판정 (`POST /api/judge`).** 응답은 8.1 공지 판정 `{"eligible", "gap", "rows"}`의 배열이고 `notice_keys` 순서다. `overrides`는 빼도 되고(저장된 학생 정보로 판정), PATCH와 같은 검증으로 어기면 422다. `notice_keys`에 목록에 없는 key가 하나라도 있으면 404다.
 
+**계획과 할 일.** `POST /api/plan/{key}`는 목록에 없는 카드면 404이고, 이미 넣은 카드를 다시 넣어도 204다. `DELETE`는 계획에 없어도 204다. `GET /api/plan`은 계획에 넣은 카드 중 지금 목록에 보이는 것만 준다. `PUT /api/tasks/{id}`는 `{"done": false}`면 체크를 푼다. 계획에 넣지 않은 공지의 할 일도 체크할 수 있고(상세의 준비할 것), 모르는 id는 404다. 알림의 `today`는 공지 key, 할 일 순서다.
+
 **학생 정보 검증 (PUT, PATCH).** 어기면 422를 돌려준다.
 - `semesters`: 정수 0~8
 - `gpa`, `gpa_last`: 0~4.5
