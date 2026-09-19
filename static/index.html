@@ -99,7 +99,7 @@ a { color: inherit; }
 .chip { padding: 10px 16px; border-radius: 12px; background: var(--fill); font-size: 15px; font-weight: 500; color: var(--sub); }
 .chip[aria-pressed="true"] { background: var(--accent-weak); color: var(--accent); font-weight: 700; }
 
-.field > .flabel { display: block; font-size: 14px; color: var(--sub); margin-bottom: 10px; }
+.flabel { display: block; font-size: 14px; color: var(--sub); margin-bottom: 10px; }
 .inp-row { display: flex; align-items: baseline; gap: 8px; }
 .inp { flex: 1; min-width: 0; width: 100%; border: 0; border-bottom: 2px solid var(--line); border-radius: 0; padding: 8px 0;
   font: inherit; font-size: 22px; font-weight: 700; background: none; color: var(--text); outline: none;
@@ -156,17 +156,17 @@ select.inp option { color: #191F28; }
 .row { padding: 14px 0; }
 .row-top { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; }
 .row-main { flex: 1; min-width: 0; }
-.row-title { font-size: 17px; font-weight: 700; line-height: 1.4; }
+.row-title { display: block; font-size: 17px; font-weight: 700; line-height: 1.4; }
 .row-title .new { font-size: 13px; color: var(--accent); font-weight: 700; margin-right: 4px; }
 .row.dim .row-title { color: var(--muted); }
-.row-sub { font-size: 14px; color: var(--muted); margin-top: 2px; }
+.row-sub { display: block; font-size: 14px; color: var(--muted); margin-top: 2px; }
 .row .mchips { margin-top: 10px; }
 .chev { color: var(--line); flex: none; display: block; }
 .box { border: 1px solid var(--line); border-radius: 16px; padding: 0 16px; }
 .box .row { padding: 12px 0; }
 .box .row + .row { border-top: 1px solid var(--line); }
-.box .row-title { font-size: 15px; }
-.box .row-sub { font-size: 13px; }
+.box .row-title { display: block; font-size: 15px; }
+.box .row-sub { display: block; font-size: 13px; }
 
 .more { display: block; width: 100%; text-align: center; margin-top: 6px; padding: 14px 0 2px; font-size: 14px;
   color: var(--muted); border-top: 1px solid var(--line); }
@@ -270,6 +270,41 @@ select.inp option { color: #191F28; }
 
 .empty { text-align: center; font-size: 15px; color: var(--muted); padding: 48px 0; }
 
+/* 5.2, 5.3 onboarding and 5.9 profile */
+.stack { display: flex; flex-direction: column; gap: 32px; padding: 8px 0 24px; }
+.stack.pf { padding-top: 0; }
+.ob-switch { text-align: right; }
+.hint { text-align: center; margin-top: 8px; }
+.sub-field { margin-top: 12px; }
+.two { display: flex; gap: 16px; }
+.countline { background: var(--accent-weak); border-radius: 14px; padding: 14px 16px; font-size: 15px; color: var(--sub); }
+.countline b { color: var(--accent); }
+.guide { border-top: 1px solid var(--line); padding: 16px 8px 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.guide .label { padding: 8px 0; }
+.guide .tb { color: var(--sub); }
+.guide .tb:hover { color: var(--accent); }
+
+/* 5.4 home */
+.hhead { display: flex; flex-direction: column; gap: 12px; padding-bottom: 20px; }
+.hstat { display: flex; align-items: center; gap: 8px; }
+.hstat .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 8px; background: var(--fill);
+  border-radius: 999px; padding: 8px 14px; font-size: 14px; font-weight: 500; color: var(--sub); }
+.pill:hover { background: var(--line); }
+.pill:disabled { opacity: .7; cursor: default; }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
+.hbody { display: flex; flex-direction: column; gap: 12px; padding-bottom: 24px; }
+.cats { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.cats::-webkit-scrollbar { display: none; }
+.cats .chip { flex: none; white-space: nowrap; }
+.empty .tb { margin-top: 8px; }
+.empty.sm { padding: 24px 0; }
+
+/* 5.5 detail */
+.dhead { padding: 4px 0 24px; display: flex; flex-direction: column; gap: 6px; }
+.dhead .lede { margin-top: 0; }
+.links { display: flex; flex-wrap: wrap; gap: 0 16px; }
+
 /* wide screens */
 @media (min-width: 768px) {
   .top, .top > .col, .topbar { height: 72px; }
@@ -322,6 +357,7 @@ const I = {
 // ---------- helpers ----------
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '#';
 const ymd = s => new Date(s + 'T00:00');  // local midnight; new Date('YYYY-MM-DD') is UTC (SPEC 8.3)
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const WD = '일월화수목금토';
@@ -335,6 +371,44 @@ const dday = s => {
 const dueLabel = s => { const n = daysLeft(s); return n < 0 ? '지남' : n === 0 ? '오늘까지' : n === 1 ? '내일까지' : `${shortDate(s)}까지`; };
 const secs = ms => (ms / 1000).toFixed(1) + '초';
 
+// ---------- constants (ui-spec 7) ----------
+const DEPTS = [
+  ['글로벌인문지역대학', ['한국어문학부', '영어영문학부', '중어중문학과', '한국역사학과']],
+  ['사회과학대학', ['행정학과', '정치외교학과', '사회학과', '미디어·광고학부', '교육학과', '러시아·유라시아학과', '동아시아국제학부']],
+  ['법과대학', ['법학부', '기업융합법학과']],
+  ['경상대학', ['경제학과', '국제통상학과']],
+  ['공과대학', ['신소재공학부', '기계공학부', '건설시스템공학부', '전자공학부']],
+  ['조형대학', ['공업디자인학과', '시각디자인학과', '금속공예학과', '도자공예학과', '의상디자인학과', '공간디자인학과', '영상디자인학과', '자동차·운송디자인학과', 'AI디자인학과']],
+  ['과학기술대학', ['산림환경시스템학과', '임산생명공학과', '나노전자물리학과', '응용화학부', '식품영양학과', '정보보안암호수학과', '융합바이오공학과']],
+  ['예술대학', ['음악학부', '미술학부', '공연예술학부']],
+  ['체육대학', ['스포츠교육학과', '스포츠산업레저학과', '스포츠건강재활학과']],
+  ['경영대학', ['경영학부', '경영정보학부', 'AI빅데이터융합경영학과', '기업경영학부', '회계세무학과']],
+  ['소프트웨어융합대학', ['소프트웨어학부', '인공지능학부']],
+  ['건축대학', ['건축학부']],
+  ['자동차모빌리티대학', ['자동차공학과', '자동차IT융합학과', '미래모빌리티학과']],
+  ['미래융합대학', ['인문기술융합학부']],
+  ['KIBS', ['KMU International Business School']],
+];
+const DEPT_NAMES = DEPTS.flatMap(([, ds]) => ds);
+const LANG_TYPES = ['TOEIC', 'TOEFL iBT', 'IELTS', 'TOEIC Speaking', 'OPIc'];
+const LANG_DEFAULT = { TOEIC: '850', 'TOEFL iBT': '80', IELTS: '7.0', 'TOEIC Speaking': '130', OPIc: 'IM2' };
+const LANG_RANGE = { TOEIC: [10, 990], 'TOEFL iBT': [0, 120], 'TOEIC Speaking': [0, 200] };  // typed scores (SPEC 7)
+const OPIC = ['NL', 'NM', 'NH', 'IL', 'IM1', 'IM2', 'IM3', 'IH', 'AL'];
+const IELTS = ['4.0', '4.5', '5.0', '5.5', '6.0', '6.5', '7.0', '7.5', '8.0', '8.5', '9.0'];
+const STATUSES = ['재학', '휴학', '졸업예정'];
+const INTL = '외국인 유학생';
+const interestsFor = intl => intl
+  ? ['장학', '인턴·현장실습', '교내활동', '학사·전공', '한국어·문화', '창업', '공모전·경진대회', '자격증·어학']
+  : ['장학', '인턴·현장실습', '국제교류', '교내활동', '학사·전공', '창업', '공모전·경진대회', '자격증·어학'];
+const catsFor = intl => ['장학', '인턴·현장실습', '국제교류', '교내활동', '학사·전공', ...(intl ? ['한국어·문화'] : [])];
+// Onboarding keys: "입력하기" goes to 내 정보 (SPEC 8.1 `field`). Other fields are ask-back keys (T10).
+const ONBOARD_FIELDS = ['gpa', 'langs', 'major', 'topik', 'history:' + INTL];
+const TONE = { semesters: 'sem', grade: 'sem', credits: 'sem', admission_year: 'sem', gpa: 'gpa', lang: 'lang', topik: 'lang', major: 'major' };
+const SID_KEY = 'kmu_student_id';
+// Onboarding starts from the demo seed values (ui-spec 5.3).
+const seed = () => ({ intl: false, status: '재학', grad_year: 2027, grad_term: '2월', semesters: 5, major: '경영정보학부',
+  gpa: '3.52', langs: { TOEIC: '850' }, topik: 0, interests: ['국제교류', '인턴·현장실습', '장학'] });
+
 // ---------- state ----------
 const state = {
   screen: 'splash',
@@ -345,6 +419,14 @@ const state = {
   sid: null,        // student id (X-Student-Id)
   sheet: null,      // open bottom sheet: { kind, ... }
   tip: null,        // open chip tooltip: `${key}|${index}`
+  left: false,      // splash already left
+  profile: {},      // last profile from the server; PUT carries keys the screen has no input for (SPEC 8.3)
+  eligibleCount: 0, // /api/me eligible_count
+  draft: seed(),    // onboarding / profile inputs
+  items: [],        // /api/notices items
+  filter: [],       // home category filter; [] = "전체"
+  open: {},         // home folds opened: { 2: true, ... } by group
+  detail: null,     // /api/notices/{key}
 };
 
 // ---------- API ----------
@@ -353,11 +435,28 @@ async function api(method, path, body) {
   if (state.sid) headers['X-Student-Id'] = state.sid;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (r.status === 401 && path !== '/api/students') {
+    await newStudent();  // unknown id: a new student starts from onboarding (SPEC 7)
+    go('ob1');
+    throw Object.assign(new Error('401'), { status: 401, handled: true });
+  }
   if (!r.ok) { const e = new Error(`${method} ${path} ${r.status}`); e.status = r.status; throw e; }
   return r.status === 204 ? null : r.json();
 }
 // Toast for a failed call (SPEC 8.3 "시안에 없는 문구").
-const apiError = e => toast(e && e.status === 422 ? '입력한 값을 확인해 주세요' : '잠시 후 다시 시도해 주세요');
+const apiError = e => { if (!e?.handled) toast(e && e.status === 422 ? '입력한 값을 확인해 주세요' : '잠시 후 다시 시도해 주세요'); };
+
+async function newStudent() {
+  const r = await api('POST', '/api/students');
+  state.sid = r.id;
+  try { localStorage.setItem(SID_KEY, r.id); } catch (e) { /* private mode: this visit only */ }
+  Object.assign(state, { profile: {}, eligibleCount: 0, items: [], filter: [], open: {}, draft: seed() });
+}
+const setMe = me => { state.profile = me.profile; state.eligibleCount = me.eligible_count; };
+async function loadNotices() {
+  state.items = (await api('GET', '/api/notices')).items;
+  if (state.screen === 'home') render();
+}
 
 // ---------- toast, push banner ----------
 let toastTimer;
@@ -391,11 +490,147 @@ const TABS = [['home', '홈', I.home], ['chat', '대화', I.chat], ['plan', '내
 const tabbar = () => `<nav class="tabbar" aria-label="메뉴"><div class="tabbar-in">${TABS.map(([k, t, ic]) =>
   `<button class="tab" data-act="tab" data-to="${k}" aria-current="${state.screen === k}">${ic}<span>${t}</span></button>`).join('')}</div></nav>`;
 const personBtn = () => `<button class="ib" data-act="profile" aria-label="내 정보">${I.person}</button>`;
-const backBtn = (label = '뒤로') => `<button class="ib back" data-act="back" aria-label="${label}">${I.back}</button>`;
+const backBtn = (label = '뒤로', act = 'back') => `<button class="ib back" data-act="${act}" aria-label="${label}">${I.back}</button>`;
+
+// ---------- notices: groups, chips, rows ----------
+// Four groups (SPEC 8.1 "화면은 네 묶음이다"): 1 eligible, 2 has a fail, 3 has an "입력하기" row, 4 still checking.
+const group = it => it.eligible ? 1 : it.rows.some(r => r.status === 'fail') ? 2 : it.rows.some(r => r.ask) ? 3 : 4;
+const isIntl = () => state.profile.history?.[INTL] === true;
+// The nationality chip is not drawn for a domestic student when it passes (SPEC 8.3). Rows carry no flag;
+// a passing history row's tip is "{flag}: {have}" (SPEC 8.1), and only a domestic student passes this flag with "아니오".
+const hiddenChip = r => r.type === 'history' && r.status === 'pass' && r.tip === `${INTL}: 아니오`;
+
+// Condition chips (ui-spec 3). List rows put passes first and show 4; the detail shows all in card order.
+function chipRow(it, all) {
+  let rows = it.rows.map((r, i) => ({ r, i })).filter(({ r }) => !hiddenChip(r));
+  if (!all) rows = [...rows.filter(x => x.r.status === 'pass'), ...rows.filter(x => x.r.status !== 'pass')].slice(0, 4);
+  if (!rows.length) return '';
+  return `<div class="mchips">${rows.map(({ r, i }, n) => {
+    const id = `${it.key}|${i}`;
+    const cls = r.status === 'pass' ? 't-' + (TONE[r.type] || 'any') : r.status === 'fail' ? 'off fail' : 'off';
+    const pos = (n === 0 ? ' first' : '') + (n === rows.length - 1 ? ' last' : '');
+    return `<button class="mchip ${cls}${pos}" data-act="tip" data-tip="${esc(id)}" aria-expanded="${state.tip === id}">` +
+      `${esc(r.chip)}<span class="tip" role="tooltip">${esc(r.tip)}</span></button>`;
+  }).join('')}</div>`;
+}
+
+// Notice row: list, chat references, detail's alternative (ui-spec 3).
+function noticeRow(it) {
+  const g = group(it);
+  const sub = g === 1 ? `${dday(it.apply_end)} · ${esc(it.dept)}${it.planned ? ' · 계획 중' : ''}`
+    : g === 3 ? '정보를 더 입력하면 확인할 수 있어요' : esc(it.gap);
+  return `<div class="row${g === 1 ? '' : ' dim'}"><button class="row-top" data-act="detail" data-key="${esc(it.key)}">` +
+    `<span class="row-main"><span class="row-title">${it.is_new ? '<span class="new">NEW</span>' : ''}${esc(it.title)}</span>` +
+    `<span class="row-sub">${sub}</span></span>${I.chev}</button>${chipRow(it)}</div>`;
+}
+
+// ---------- form fields (onboarding and profile, ui-spec 5.9) ----------
+const fieldBox = (label, inner, id) => `<div class="field">${id
+  ? `<label class="flabel" for="${id}">${label}</label>` : `<div class="flabel">${label}</div>`}${inner}</div>`;
+const choice = (act, k, opts, on) => `<div class="chips">${opts.map(([v, t]) =>
+  `<button class="chip" data-act="${act}" data-k="${k}" data-v="${esc(v)}" aria-pressed="${on(v)}">${esc(t)}</button>`).join('')}</div>`;
+const sel = (id, opts, cur, attrs = '') => `<select class="inp" id="${id}"${attrs}>${opts.map(v =>
+  `<option${String(v) === String(cur) ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+
+function academicFields() {
+  const d = state.draft;
+  const grad = d.status !== '졸업예정' ? '' : `<div class="sub-field"><div class="flabel">졸업 예정 시점</div>` +
+    `<div class="two">${sel('f-gy', [2026, 2027, 2028, 2029], d.grad_year)}${sel('f-gt', ['2월', '8월'], d.grad_term)}</div></div>`;
+  return fieldBox('학사상태', choice('pick', 'status', STATUSES.map(s => [s, s]), v => d.status === v) + grad) +
+    fieldBox('마친 학기', `<div class="inp-row">${sel('f-sem', [0, 1, 2, 3, 4, 5, 6, 7, 8], d.semesters)}<span class="unit">학기</span></div>`, 'f-sem') +
+    fieldBox('학과', `<div class="combo"><input class="inp" id="f-major" value="${esc(d.major)}" placeholder="학과를 검색하세요" ` +
+      `maxlength="50" autocomplete="off"><div class="combo-list" id="combo-list" hidden></div></div>`, 'f-major');
+}
+const gpaField = () => fieldBox('평균 학점', `<div class="inp-row"><input class="inp" id="f-gpa" inputmode="decimal" ` +
+  `autocomplete="off" value="${esc(state.draft.gpa)}"><span class="unit">/ 4.5</span></div>`, 'f-gpa');
+function langField() {
+  const L = state.draft.langs;
+  const rows = LANG_TYPES.filter(t => t in L).map(t => {
+    const id = 'f-lang' + LANG_TYPES.indexOf(t), a = ` data-lang="${t}"`;
+    const [inp, unit] = t === 'IELTS' ? [sel(id, IELTS, L[t], a), '밴드'] : t === 'OPIc' ? [sel(id, OPIC, L[t], a), '등급']
+      : [`<input class="inp" id="${id}"${a} inputmode="numeric" autocomplete="off" value="${esc(L[t])}">`, '점'];
+    return `<div class="sub-field"><label class="flabel" for="${id}">${t}</label><div class="inp-row">${inp}<span class="unit">${unit}</span></div></div>`;
+  }).join('');
+  return fieldBox('어학 성적', choice('lang', 'langs', LANG_TYPES.map(t => [t, t]), t => t in L) + rows);
+}
+const topikField = () => fieldBox('한국어능력(TOPIK)', choice('pick', 'topik',
+  [[0, '아직 없어요'], ...[1, 2, 3, 4, 5, 6].map(n => [n, n + '급'])], v => state.draft.topik === v));
+const interestField = () => fieldBox('관심 분야', choice('pick', 'interests',
+  interestsFor(state.draft.intl).map(c => [c, c]), c => state.draft.interests.includes(c)));
+const scoreFields = () => state.draft.intl ? topikField() + interestField() : gpaField() + langField() + interestField();
+
+// Major combo: grouped by college, match on department or college name (ui-spec 3).
+function openCombo() {
+  const el = $('#f-major'), list = $('#combo-list');
+  if (!el || !list) return;
+  const q = el.value.trim();
+  const groups = DEPTS.map(([c, ds]) => [c, !q || c.includes(q) ? ds : ds.filter(d => d.includes(q))]).filter(([, ds]) => ds.length);
+  list.innerHTML = groups.length ? groups.map(([c, ds]) => `<div class="combo-group">${c}</div>` +
+    ds.map(d => `<button class="combo-item" data-act="pickMajor" data-v="${esc(d)}">${esc(d)}</button>`).join('')).join('')
+    : '<div class="combo-empty">검색 결과가 없어요</div>';
+  list.hidden = false;
+}
+// Typing a major must not redraw the screen; only the button and hint change (ui-spec 5.2).
+function updateNext() {
+  const ok = DEPT_NAMES.includes($('#f-major')?.value.trim()), b = $('#ob-next');
+  if (b) { b.disabled = !ok; $('#ob-hint').hidden = ok; }
+}
+
+// Draft <-> profile. PUT replaces the whole profile, so keys with no input on screen come from the last profile (SPEC 8.3).
+function fromProfile(p) {
+  return { intl: p.history?.[INTL] === true, status: p.status || '재학', grad_year: p.grad_year || 2027, grad_term: p.grad_term || '2월',
+    semesters: p.semesters ?? 0, major: p.major || '', gpa: p.gpa == null ? '' : String(p.gpa), langs: { ...(p.langs || {}) },
+    topik: p.topik ?? 0, interests: [...(p.interests || [])] };
+}
+function buildProfile() {
+  const d = state.draft, prev = state.profile;
+  const p = { ...prev, status: d.status, semesters: +d.semesters, major: d.major, interests: d.interests,
+    history: { ...(prev.history || {}), [INTL]: d.intl } };
+  delete p.grad_year; delete p.grad_term;
+  if (d.status === '졸업예정') { p.grad_year = +d.grad_year; p.grad_term = d.grad_term; }
+  if (d.intl) {  // the other identity's keys stay as they were (SPEC 6.4)
+    p.topik = d.topik; p.gpa ??= null; p.langs ??= {};
+  } else {
+    p.gpa = String(d.gpa).trim() === '' ? null : Number(d.gpa);
+    p.langs = Object.fromEntries(Object.entries(d.langs).map(([t, v]) => [t, String(v).trim()]).filter(([, v]) => v));
+    p.topik ??= null;
+  }
+  return p;
+}
+// Values the student can type that SPEC 7 would reject (still being typed).
+const validProfile = p => (p.gpa === null || (p.gpa >= 0 && p.gpa <= 4.5)) && Object.entries(p.langs).every(([t, v]) =>
+  !LANG_RANGE[t] || (/^\d+$/.test(v) && +v >= LANG_RANGE[t][0] && +v <= LANG_RANGE[t][1]));
+
+// Copy typed values into state before a re-render or screen change (ui-spec 4). A major is kept only if it is in the list.
+function saveInputs() {
+  const d = state.draft, v = id => document.getElementById(id)?.value;
+  if (v('f-sem') != null) d.semesters = +v('f-sem');
+  const m = v('f-major')?.trim();
+  if (DEPT_NAMES.includes(m)) d.major = m;
+  if (v('f-gpa') != null) d.gpa = v('f-gpa');
+  if (v('f-gy') != null) { d.grad_year = +v('f-gy'); d.grad_term = v('f-gt'); }
+  document.querySelectorAll('[data-lang]').forEach(el => { d.langs[el.dataset.lang] = el.value; });
+}
+
+// Profile: save 400ms after an edit and show the new count (SPEC 8.3 "온보딩과 내 정보").
+let saveTimer = null;
+function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveProfile, 400); }
+const countText = () => `지금 조건으로 <b>${state.eligibleCount}개</b>에 지원할 수 있어요`;
+async function saveProfile() {
+  saveTimer = null;
+  const p = buildProfile();
+  if (!validProfile(p)) return;  // no request, no toast (SPEC 8.3)
+  try {
+    setMe(await api('PUT', '/api/me', p));
+    const el = $('#p-count');
+    if (el) el.innerHTML = countText();
+    await loadNotices();
+  } catch (e) { apiError(e); }
+}
+function edited() { render(); if (state.screen === 'profile') scheduleSave(); }
 
 // ---------- screens ----------
 // Each returns { cls, top, body, bottom, tabbar } or { raw } for a full-page screen.
-// T09-T11, T15 fill these in.
 const SCREENS = {
   splash: () => ({
     raw: `<button class="splash" data-act="leaveSplash" aria-label="바로 시작하기">
@@ -403,15 +638,56 @@ const SCREENS = {
       <p class="splash-tag">흩어진 학교 공지, 내 조건에 맞는 것만</p></div>
       <div class="splash-bar"><i></i></div></button>`,
   }),
-  ob1: () => ({
-    top: `<div style="width:40px"></div><div class="progress"><i style="width:50%"></i></div>`,
-    body: `<div style="padding:8px 0 24px"><h1 class="h1">학사 상태와 학과를\n알려주세요</h1></div>`,
-    bottom: `<button class="cta" data-act="tab" data-to="home">내 기회 찾기</button>`,
-  }),
-  home: () => ({
-    cls: 'ground', tabbar: true,
-    body: `<div class="topbar"><div class="brand"><img src="${LOGO_ICON}" alt="">UniQ</div>${personBtn()}</div>`,
-  }),
+  // 5.2 onboarding 1 (domestic or international by draft.intl)
+  ob1: () => {
+    const d = state.draft, ok = DEPT_NAMES.includes(d.major);
+    return {
+      top: `<div style="width:40px"></div><div class="progress"><i style="width:50%"></i></div>`,
+      body: `<div class="ob-switch"><button class="tb" data-act="intl" data-v="${d.intl ? 0 : 1}">${d.intl ? '유학생이 아니에요' : '혹시 유학생이신가요?'}</button></div>
+        <div class="stack"><div><h1 class="h1">학사 상태와 학과를\n알려주세요</h1>
+        <p class="lede">${d.intl ? '유학생 지원 자격에 맞춰 안내해 드려요' : '공지마다 다른 지원 자격을 대신 따져 드려요'}</p></div>
+        ${academicFields()}</div>`,
+      bottom: `<button class="cta" id="ob-next" data-act="obNext"${ok ? '' : ' disabled'}>다음</button>
+        <p class="label hint" id="ob-hint"${ok ? ' hidden' : ''}>학과를 선택해 주세요</p>`,
+    };
+  },
+  // 5.3 onboarding 2
+  ob2: () => {
+    const d = state.draft;
+    return {
+      top: `${backBtn('이전', 'obBack')}<div class="progress"><i style="width:100%"></i></div>`,
+      body: `<div class="stack"><div><h1 class="h1">${d.intl ? '관심 분야를\n알려주세요' : '성적과 관심 분야를\n알려주세요'}</h1>
+        <p class="lede">추천에만 쓰고, 언제든 바꿀 수 있어요</p></div>${scoreFields()}</div>`,
+      bottom: `<button class="cta" data-act="obDone">내 기회 찾기</button>`,
+    };
+  },
+  // 5.4 home
+  home: () => {
+    const f = state.filter, t = state.today ? ymd(state.today) : null;
+    const shown = state.items.filter(it => !f.length || f.includes(it.category));
+    const by = g => shown.filter(it => group(it) === g);
+    const ok = by(1), total = state.items.filter(it => it.eligible).length;
+    const fold = (g, label) => {
+      const list = by(g), open = !!state.open[g];
+      return list.length ? `<button class="more" data-act="fold" data-g="${g}" aria-expanded="${open}">${open ? '접기' : label(list.length)}</button>` +
+        (open ? list.map(noticeRow).join('') : '') : '';
+    };
+    const list = ok.length ? ok.map(noticeRow).join('')
+      : f.length ? `<div class="empty">선택한 분야에 맞는 공지가 없어요<br><button class="tb" data-act="allCats">전체 보기</button></div>`
+      : by(3).length ? '' : '<div class="empty sm">조건에 맞는 공지가 없어요</div>';
+    return {
+      cls: 'ground', tabbar: true,
+      body: `<div class="topbar"><div class="brand"><img src="${LOGO_ICON}" alt="">UniQ</div>${personBtn()}</div>
+        <div class="hhead"><h1 class="h1">지원할 수 있는 기회가\n<em>${ok.length}개</em> 있어요</h1>
+          <div class="hstat">${f.length ? `<span class="label">전체 ${total}개 중</span>` : ''}
+          <button class="pill" data-act="refresh"><i class="dot"></i>공지 새로고침 · ${t ? `${t.getMonth() + 1}월 ${t.getDate()}일 기준` : ''}${I.refresh}</button></div></div>
+        <div class="hbody">
+          <div class="cats"><button class="chip" data-act="allCats" aria-pressed="${!f.length}">전체</button>${catsFor(isIntl()).map(c =>
+            `<button class="chip" data-act="cat" data-v="${c}" aria-pressed="${f.includes(c)}">${c}</button>`).join('')}</div>
+          <div class="card">${list}${fold(3, n => `정보를 더 입력하면 판단할 수 있어요 ${n}건`)}${fold(4, n => `아직 확인 중인 공지 ${n}개`)}${fold(2, n => `조건이 안 맞는 공지 ${n}개`)}</div>
+        </div>`,
+    };
+  },
   chat: () => ({
     tabbar: true,
     top: `<h1 class="tab-title">대화</h1>${personBtn()}`,
@@ -422,10 +698,48 @@ const SCREENS = {
     top: `<h1 class="tab-title">내 계획</h1>${personBtn()}`,
     body: '',
   }),
-  profile: () => ({
-    top: backBtn(),
-    body: `<div style="padding-bottom:24px"><h1 class="h1">내 정보</h1></div>`,
-  }),
+  // 5.5 detail
+  detail: () => {
+    const it = state.detail, g = group(it), asks = it.rows.filter(r => r.ask);
+    const [tone, icon, verdict] = { 1: ['ok', I.check, '지원할 수 있어요'], 2: ['no', I.x, '지금은 지원할 수 없어요'],
+      3: ['wait', '?', '정보를 더 입력하면 확인할 수 있어요'], 4: ['wait', '?', esc(it.gap)] }[g];
+    const steps = it.tasks.map((t, n) => `<button class="step" role="checkbox" aria-checked="${t.done}" data-act="task" data-id="${t.id}"${it.planned ? '' : ' disabled'}>` +
+      `<span class="num">${t.done ? '✓' : n + 1}</span><span class="step-t">${esc(t.title)}</span><span class="step-d">${longDate(t.due)}</span></button>`).join('');
+    const kv = [['자격요건', it.rows.length ? it.rows.map(r => r.chip).join(' · ') : '재학생 누구나'],
+      ['신청 기간', `${it.apply_start ? shortDate(it.apply_start) + ' ' : ''}~ ${longDate(it.apply_end)}`], ...it.fields];
+    return {
+      top: backBtn(),
+      body: `<div class="dhead"><div class="label">${esc(it.dept)}</div><h1 class="h1 detail">${esc(it.title)}</h1>
+        <p class="lede">${longDate(it.apply_end)} 마감 · ${dday(it.apply_end)}</p></div>
+        <div class="band"></div>
+        <section class="sec"><div class="verdict"><span class="vicon ${tone}">${icon}</span>${verdict}</div>${chipRow(it, true)}
+          ${asks.map(r => `<div class="askrow"><span>${esc(r.ask)}</span><button class="tb" data-act="askField" data-field="${esc(r.field)}">입력하기</button></div>`).join('')}</section>
+        ${g === 2 && it.alt ? `<div class="band"></div><section class="sec"><h2 class="sec-title">대신 이건 지원할 수 있어요</h2><div class="box">${noticeRow(it.alt)}</div></section>` : ''}
+        ${steps ? `<div class="band"></div><section class="sec"><h2 class="sec-title">준비할 것</h2><div class="steps">${steps}</div>
+          ${it.planned ? '' : '<div class="askrow">계획에 넣으면 하나씩 체크할 수 있어요</div>'}</section>` : ''}
+        <div class="band"></div>
+        <section class="sec"><h2 class="sec-title">공지 요약</h2><dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+          <div class="links"><button class="tb" data-act="raw">${esc(it.dept)} 원문 보기</button>
+          <a class="tb" href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener">국민대 공지사항 게시판에서 보기</a></div></section>`,
+      bottom: it.planned ? '<button class="cta weak" data-act="plan" data-on="0">계획에서 빼기</button>'
+        : g === 1 ? '<button class="cta" data-act="plan" data-on="1">계획에 넣기</button>'
+        : g === 3 ? `<button class="cta" data-act="askField" data-field="${esc(asks[0].field)}">정보 입력하고 확인하기</button>`
+        : `<button class="cta" disabled>${esc(it.gap)}</button>`,
+    };
+  },
+  // 5.9 profile
+  profile: () => {
+    const d = state.draft;
+    return {
+      top: backBtn(),
+      body: `<div class="stack pf"><h1 class="h1">내 정보</h1>
+        <p class="countline" id="p-count">${countText()}</p>
+        ${fieldBox('신분', choice('intl', 'intl', [[0, '내국인'], [1, '유학생']], v => !!v === d.intl))}
+        ${academicFields()}${scoreFields()}
+        <div class="guide">${state.today ? `<p class="label">데모 기준일은 ${longDate(state.today)}이에요</p>` : ''}
+          <button class="tb" data-act="restartOb">처음부터 보기</button><button class="tb" data-act="alerts">마감 알림 받아보기</button></div></div>`,
+    };
+  },
 };
 
 // ---------- render ----------
@@ -444,16 +758,16 @@ function render() {
   state.rendered = state.screen;
 }
 
-// Copy typed values into state before a re-render or screen change (ui-spec 4). T09 fills this in.
-function saveInputs() {}
-
 // Screen change: save inputs, close sheet and tooltip, go to the top (ui-spec 4).
 function go(screen) {
   saveInputs();
+  if (state.screen === 'profile' && saveTimer) { clearTimeout(saveTimer); saveProfile(); }
+  if (screen === 'profile') state.draft = fromProfile(state.profile);
   if ((screen === 'detail' || screen === 'profile') && state.screen !== 'detail' && state.screen !== 'profile') {
     state.origin = ['home', 'chat', 'plan'].includes(state.screen) ? state.screen : 'home';
   }
   state.screen = screen;
+  state.rendered = null;
   state.sheet = null;
   state.tip = null;
   renderSheet();
@@ -463,16 +777,89 @@ function go(screen) {
 // ---------- actions ----------
 // Clicks are handled by one delegated listener: data-act="name" calls ACTIONS.name(dataset, el, event).
 const ACTIONS = {
-  leaveSplash() {
-    if (state.screen !== 'splash') return;
-    go('ob1');
+  // After the splash: the stored student with a profile goes home, otherwise onboarding (SPEC 8.3 "학생 id").
+  async leaveSplash() {
+    if (state.left) return;
+    state.left = true;
+    try {
+      if (!state.sid) { await newStudent(); return go('ob1'); }
+      const me = await api('GET', '/api/me');
+      setMe(me);
+      if (!Object.keys(me.profile).length) { state.draft = seed(); return go('ob1'); }
+      await loadNotices();
+      go('home');  // a returning visit starts without a filter
+    } catch (e) {
+      if (!e.handled) { apiError(e); go('ob1'); }
+    }
   },
   tab: d => go(d.to),
   profile: () => go('profile'),
   back: () => go(state.origin),
   closeSheet: (d, el, e) => { if (e.target === el) closeSheet(); },
-  push(d) { hidePush(); if (d.key && ACTIONS.detail) ACTIONS.detail({ key: d.key }); },
+  push(d) { hidePush(); if (d.key) ACTIONS.detail({ key: d.key }); },
   tip(d) { saveInputs(); state.tip = state.tip === d.tip ? null : d.tip; render(); },
+
+  // onboarding and profile inputs
+  pick(d) {
+    saveInputs();
+    const dr = state.draft;
+    if (d.k === 'interests') dr.interests = dr.interests.includes(d.v) ? dr.interests.filter(c => c !== d.v) : [...dr.interests, d.v];
+    else dr[d.k] = d.k === 'topik' ? +d.v : d.v;
+    edited();
+  },
+  lang(d) {
+    saveInputs();
+    const L = state.draft.langs;
+    if (d.v in L) delete L[d.v]; else L[d.v] = LANG_DEFAULT[d.v];
+    edited();
+  },
+  // Identity change: drop interests the new identity has no chip for, clear the home filter (ui-spec 4).
+  intl(d) {
+    saveInputs();
+    const dr = state.draft, v = d.v === '1';
+    if (dr.intl === v) return;
+    dr.intl = v;
+    dr.interests = dr.interests.filter(c => interestsFor(v).includes(c));
+    state.filter = [];
+    if (state.screen === 'profile') edited(); else go('ob1');
+  },
+  pickMajor(d) {
+    $('#f-major').value = d.v;
+    state.draft.major = d.v;
+    $('#combo-list').hidden = true;
+    updateNext();
+    if (state.screen === 'profile') scheduleSave();
+  },
+  obNext: () => go('ob2'),
+  obBack: () => go('ob1'),
+  async obDone() {
+    saveInputs();
+    const p = buildProfile();
+    if (!validProfile(p)) return toast('입력한 값을 확인해 주세요');
+    try {
+      setMe(await api('PUT', '/api/me', p));
+      const cats = catsFor(state.draft.intl);  // first home: interests that have a filter chip (SPEC 8.3)
+      state.filter = state.draft.interests.filter(c => cats.includes(c));
+      state.open = {};
+      await loadNotices();
+      go('home');
+    } catch (e) { apiError(e); }
+  },
+  restartOb: () => go('ob1'),
+
+  // home
+  allCats() { state.filter = []; render(); },
+  cat(d) { const f = state.filter; state.filter = f.includes(d.v) ? f.filter(c => c !== d.v) : [...f, d.v]; render(); },
+  fold(d) { state.open[d.g] = !state.open[d.g]; render(); },
+
+  // detail
+  async detail(d) {
+    try {
+      state.detail = await api('GET', `/api/notices/${encodeURIComponent(d.key)}`);
+      go('detail');
+    } catch (e) { apiError(e); }
+  },
+  askField(d) { if (ONBOARD_FIELDS.includes(d.field)) go('profile'); },  // ask-back keys: T10
 };
 
 document.addEventListener('click', e => {
@@ -485,9 +872,25 @@ document.addEventListener('click', e => {
   if (fn) fn(el.dataset, el, e);
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.sheet) closeSheet(); });
+// Typed values (onboarding, profile). Chips go through ACTIONS and redraw; typing never redraws.
+function onEdit(e) {
+  if (!['ob1', 'ob2', 'profile'].includes(state.screen)) return;
+  if (e.target.id === 'f-major') { openCombo(); updateNext(); }
+  saveInputs();
+  if (state.screen === 'profile') scheduleSave();
+}
+document.addEventListener('input', onEdit);
+document.addEventListener('change', onEdit);
+document.addEventListener('focusin', e => { if (e.target.id === 'f-major') openCombo(); });
+document.addEventListener('focusout', e => {
+  if (e.target.id === 'f-major') setTimeout(() => { const l = $('#combo-list'); if (l) l.hidden = true; }, 150);
+});
+// Keep the major input focused while a list item is pressed, so a slow click still lands.
+document.addEventListener('mousedown', e => { if (e.target.closest('.combo-list')) e.preventDefault(); });
 
 // ---------- boot ----------
 async function boot() {
+  try { state.sid = localStorage.getItem(SID_KEY); } catch (e) { /* no storage: a new student each visit */ }
   try {
     const c = await api('GET', '/api/config');
     state.config = c;
