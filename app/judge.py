@@ -25,6 +25,20 @@ ONBOARDING_ASKS = {
 }
 
 
+# Ends of the number keys a range can hold (SPEC 7 validation, same numbers as app.main.NUMBERS).
+LIMITS = {"gpa": (0, 4.5), "gpa_last": (0, 4.5), "credits_last": (0, None), "credits_total": (0, None),
+          "income_bracket": (0, 10), "admission_year": (2000, 2026)}
+
+
+def closed(value, key: str):
+    """A range's null end is the key's own end (SPEC 6.4): "7분위 이상" means 7 ~ 10."""
+    if not isinstance(value, dict):
+        return value
+    lo, hi = LIMITS[key]
+    return {"min": lo if value.get("min") is None else value["min"],
+            "max": hi if value.get("max") is None else value["max"]}
+
+
 def at_least(value, need: float) -> str:
     """value >= need? value is a number, an ask-back range {"min", "max"}, or None."""
     if value is None:
@@ -136,21 +150,21 @@ def judge_condition(cond: dict, profile: dict) -> dict:
             status, gap = "pending", "유학생 학점 기준은 별도 확인이 필요해요"
         else:
             v = profile.get(field)
-            status, have = at_least(v, p["min"]), shown(v, gpa=True)
+            status, have = at_least(closed(v, field), p["min"]), shown(v, gpa=True)
             if status == "fail" and not isinstance(v, dict):
                 gap = f"학점 {p['min'] - v:.2f} 부족"
     elif t == "credits":
         field = "credits_last" if p["scope"] == "last" else "credits_total"
         v = profile.get(field)
-        status, have = at_least(v, p["min"]), shown(v, "학점")
+        status, have = at_least(closed(v, field), p["min"]), shown(v, "학점")
     elif t == "income":
         field = "income_bracket"
         v = profile.get(field)
-        status, have = at_most(v, p["max"]), shown(v, "분위")
+        status, have = at_most(closed(v, field), p["max"]), shown(v, "분위")
     elif t == "admission_year":
         field = "admission_year"
         v = profile.get(field)
-        status, have = between(v, p["min"], p["max"]), shown(v, "년")
+        status, have = between(closed(v, field), p["min"], p["max"]), shown(v, "년")
     elif t == "major":
         field = "major"
         v = profile.get("major")
@@ -237,19 +251,25 @@ def is_ask_field(field) -> bool:
                                   and field.removeprefix("history:") not in ("", FOREIGN))
 
 
-def range_choices(field: str, conds: list, have) -> list:
-    """Choices from the thresholds of the conditions being unlocked, highest range first."""
-    gpa = field == "gpa_last"
-    step = 0.01 if gpa else 1
-    num = gpa_num if gpa else (lambda x: f"{x:g}")
-    unit = UNITS[field]
+def cut_points(field: str, conds: list) -> list:
+    """Choice boundaries from the conditions being unlocked, highest first (SPEC 8.1 되묻기 3).
+    Only cuts inside the key's ends are kept, so every choice passes the SPEC 7 validation."""
+    lo, hi = LIMITS[field]
     cuts = set()
     for c in conds:
         if c["params"].get("min") is not None:
             cuts.add(c["params"]["min"])
         if c["params"].get("max") is not None:  # income, admission_year: "at most" limits
             cuts.add(c["params"]["max"] + 1)
-    cuts = sorted(cuts, reverse=True)
+    return sorted((x for x in cuts if lo < x and (hi is None or x <= hi)), reverse=True)
+
+
+def range_choices(field: str, cuts: list, have) -> list:
+    """Choices for non-empty cuts (from cut_points), highest range first."""
+    gpa = field == "gpa_last"
+    step = 0.01 if gpa else 1
+    num = gpa_num if gpa else (lambda x: f"{x:g}")
+    unit = UNITS[field]
 
     choices = [(f"{num(cuts[0])}{unit} 이상", cuts[0], None)]
     for hi, lo in zip(cuts, cuts[1:]):
@@ -288,18 +308,23 @@ def ask(cards: list, profile: dict, field=None):
             if r["status"] == "missing" and is_ask_field(r["field"]) \
                     and (field is None or r["field"] == field):
                 hits.setdefault(r["field"], {}).setdefault(i, []).append(c)
-    if not hits:
-        return None
     if field is None:
         order = [f for f in QUESTIONS if f in hits] + [f for f in hits if f.startswith("history:")]
-        field = max(order, key=lambda f: len(hits[f]))  # max keeps the first of equals
+    else:
+        order = [field] if field in hits else []
+    # A key whose limits all sit at or past its own ends splits nobody: any answer settles it.
+    cuts = {f: [] if f.startswith("history:") else
+            cut_points(f, [c for cs in hits[f].values() for c in cs]) for f in order}
+    order = [f for f in order if f.startswith("history:") or cuts[f]]
+    if not order:
+        return None
+    field = max(order, key=lambda f: len(hits[f]))  # max keeps the first of equals
     if field.startswith("history:"):
         question = HISTORY_QUESTION.format(flag=field.removeprefix("history:"))
         choices = [{"label": "예", "value": True}, {"label": "아니오", "value": False}]
     else:
         question = QUESTIONS[field]
-        conds = [c for cs in hits[field].values() for c in cs]
-        choices = range_choices(field, conds, profile.get(field))
+        choices = range_choices(field, cuts[field], profile.get(field))
     return {"field": field, "question": question, "unlock": len(hits[field]), "choices": choices}
 
 
