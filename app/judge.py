@@ -1,11 +1,13 @@
 """Eligibility judgment (SPEC 8.1). Pure functions: a card dict and a profile dict in,
 screen rows out. Knows nothing about the DB or the LLM."""
 import json
+from datetime import date, timedelta
 
 OPIC = ["NL", "NM", "NH", "IL", "IM1", "IM2", "IM3", "IH", "AL"]  # low to high (SPEC 6.2)
 FOREIGN = "외국인 유학생"
 
 # Fixed ask-back question per student key (SPEC 8.1). history uses HISTORY_QUESTION.
+# The order is the SPEC 6.4 table order, which breaks ask-back ties.
 QUESTIONS = {
     "gpa_last": "직전 학기 평점이 어느 구간인가요?",
     "credits_last": "직전 학기에 몇 학점을 이수했나요?",
@@ -221,3 +223,107 @@ def judge_card(card: dict, profile: dict) -> dict:
     rows = [judge_condition(c, profile) for c in conds]
     bad = next((r for r in rows if r["status"] != "pass"), None)
     return {"eligible": bad is None, "gap": None if bad is None else bad["gap"], "rows": rows}
+
+
+UNITS = {"gpa_last": "", "credits_last": "학점", "credits_total": "학점",
+         "income_bracket": "분위", "admission_year": "년"}
+
+
+def is_ask_field(field) -> bool:
+    """A key the ask-back card may ask: QUESTIONS or history:{flag}, but not the onboarding one."""
+    if field is None:
+        return False
+    return field in QUESTIONS or (field.startswith("history:")
+                                  and field.removeprefix("history:") not in ("", FOREIGN))
+
+
+def range_choices(field: str, conds: list, have) -> list:
+    """Choices from the thresholds of the conditions being unlocked, highest range first."""
+    gpa = field == "gpa_last"
+    step = 0.01 if gpa else 1
+    num = gpa_num if gpa else (lambda x: f"{x:g}")
+    unit = UNITS[field]
+    cuts = set()
+    for c in conds:
+        if c["params"].get("min") is not None:
+            cuts.add(c["params"]["min"])
+        if c["params"].get("max") is not None:  # income, admission_year: "at most" limits
+            cuts.add(c["params"]["max"] + 1)
+    cuts = sorted(cuts, reverse=True)
+
+    choices = [(f"{num(cuts[0])}{unit} 이상", cuts[0], None)]
+    for hi, lo in zip(cuts, cuts[1:]):
+        top = hi if gpa else hi - 1  # the label shows the next cut for gpa, the range end otherwise
+        label = f"{num(lo)}{unit}" if lo == top else f"{num(lo)} ~ {num(top)}{unit}"
+        choices.append((label, lo, round(hi - step, 2)))
+    choices.append((f"{num(cuts[-1])}{unit} 미만", None, round(cuts[-1] - step, 2)))
+
+    out = []
+    for label, lo, hi in choices:
+        if isinstance(have, dict):  # never widen what an earlier answer told us
+            if have.get("min") is not None and (lo is None or lo < have["min"]):
+                lo = have["min"]
+            if have.get("max") is not None and (hi is None or hi > have["max"]):
+                hi = have["max"]
+            if lo is not None and hi is not None and lo > hi:
+                continue
+        out.append({"label": label, "value": {"min": lo, "max": hi}})
+    return out
+
+
+def ask(cards: list, profile: dict, field=None):
+    """Ask-back card (SPEC 7, 8.1 되묻기) over the visible cards in list order, or None.
+    With field (키를 정한 되묻기) only that key counts, and cards with a fail row count too."""
+    if field is not None and not is_ask_field(field):
+        raise ValueError(f"no question template for {field!r}")
+    hits = {}  # field -> {card index: [missing conditions]}, both in first-seen order
+    for i, card in enumerate(cards):
+        conds = card["conditions"]
+        if isinstance(conds, str):
+            conds = json.loads(conds)
+        rows = [judge_condition(c, profile) for c in conds]
+        if field is None and any(r["status"] == "fail" for r in rows):
+            continue
+        for c, r in zip(conds, rows):
+            if r["status"] == "missing" and is_ask_field(r["field"]) \
+                    and (field is None or r["field"] == field):
+                hits.setdefault(r["field"], {}).setdefault(i, []).append(c)
+    if not hits:
+        return None
+    if field is None:
+        order = [f for f in QUESTIONS if f in hits] + [f for f in hits if f.startswith("history:")]
+        field = max(order, key=lambda f: len(hits[f]))  # max keeps the first of equals
+    if field.startswith("history:"):
+        question = HISTORY_QUESTION.format(flag=field.removeprefix("history:"))
+        choices = [{"label": "예", "value": True}, {"label": "아니오", "value": False}]
+    else:
+        question = QUESTIONS[field]
+        conds = [c for cs in hits[field].values() for c in cs]
+        choices = range_choices(field, conds, profile.get(field))
+    return {"field": field, "question": question, "unlock": len(hits[field]), "choices": choices}
+
+
+def with_overrides(profile: dict, overrides: dict) -> dict:
+    """What-if profile (SPEC 8.1 가정 판정): a new dict, history merged key by key like PATCH.
+    The input profile is left alone; nothing is saved."""
+    merged = {**profile, **overrides}
+    if "history" in overrides:
+        merged["history"] = {**(profile.get("history") or {}), **(overrides["history"] or {})}
+    return merged
+
+
+def alerts(profile: dict, today: str, new_cards: list, plan_cards: list, tasks: list) -> list:
+    """SPEC 8.1 알림 in kind order new, deadline, today; [] when there is none.
+    new_cards: revealed demo_new cards. plan_cards: cards in the plan.
+    tasks: {"notice_key", "title", "due", "done"} rows; only planned cards count."""
+    in3 = (date.fromisoformat(today) + timedelta(days=3)).isoformat()
+    planned = {c["notice_key"] for c in plan_cards}
+    out = [{"kind": "new", "title": "새 기회를 찾았어요",
+            "body": f"{c['title']} · 내 조건으로 지원할 수 있어요", "notice_key": c["notice_key"]}
+           for c in new_cards if judge_card(c, profile)["eligible"]]
+    out += [{"kind": "deadline", "title": f"{c['title']} 마감이 3일 남았어요", "body": "",
+             "notice_key": c["notice_key"]}
+            for c in plan_cards if c["apply_end"] == in3]
+    out += [{"kind": "today", "title": "오늘 할 일", "body": t["title"], "notice_key": t["notice_key"]}
+            for t in tasks if t["due"] == today and not t["done"] and t["notice_key"] in planned]
+    return out
