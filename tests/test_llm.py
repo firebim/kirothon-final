@@ -1,6 +1,7 @@
 """llm-x client (SPEC 8.4, 10.1 C7, L1). No network: parse() gets fake lines, chat() a MockTransport."""
 import asyncio
 import json
+import os
 
 import httpx
 import pytest
@@ -34,11 +35,21 @@ def test_parse_tps_missing_is_none():
     'data: {"type": "error"}',
     'data: {"event": "tokens_input", "input": 32768, "max_input": 32768}',  # silent truncation
     'data: {"type": "token"}',
+    'data: {"type": "token", "text": 5}',                        # TypeError inside
     "data: [1, 2]",
 ])
 def test_parse_raises(line):
     with pytest.raises(RuntimeError):
         llm.parse(['data: {"type": "token", "text": "a"}', line, DONE])
+
+
+def test_parse_raises_when_done_never_comes():  # a cut stream is a gateway error, not broken JSON
+    with pytest.raises(RuntimeError):
+        llm.parse(['data: {"type": "token", "text": "{\\"answer\\": \\"네"}'])
+
+
+def test_tests_never_see_a_real_key():  # SPEC 10.1 D2
+    assert os.environ["LLM_API_KEY"] == "" and os.environ["LLM_BASE_URL"] == ""
 
 
 def fake_gateway(monkeypatch, seen):
@@ -63,7 +74,8 @@ def test_chat_request_format(monkeypatch, thinking, expected):  # L1
     seen = []
     fake_gateway(monkeypatch, seen)
     monkeypatch.setenv("LLM_THINKING", thinking)
-    messages = [{"role": "user", "content": "교환학생 공지 있어?"}]
+    messages = [{"role": "system", "content": "지시문"}, {"role": "user", "content": "교환학생 공지 있어?"},
+                {"role": "system", "content": "도구 결과"}]  # the agent's three messages, in order
 
     result = asyncio.run(llm.chat(messages))
 
@@ -88,7 +100,10 @@ def test_chat_http_error(monkeypatch):
         asyncio.run(llm.chat([{"role": "user", "content": "q"}]))
 
 
-def test_chat_without_key_raises_at_call_time():
-    # The import above already ran with the key cleared by conftest.
+@pytest.mark.parametrize("base, key", [("", ""), ("https://llmx.test", ""), ("", "k123")])
+def test_chat_without_key_or_url_raises_at_call_time(monkeypatch, base, key):
+    # The import above already ran with both cleared by conftest.
+    monkeypatch.setenv("LLM_BASE_URL", base)
+    monkeypatch.setenv("LLM_API_KEY", key)
     with pytest.raises(RuntimeError):
         asyncio.run(llm.chat([{"role": "user", "content": "q"}]))

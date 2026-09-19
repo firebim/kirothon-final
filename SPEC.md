@@ -615,7 +615,7 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 - **요청:** `POST {LLM_BASE_URL}/chat`, 헤더 `Authorization: Bearer {LLM_API_KEY}`.
   - 본문: `{"messages": [...], "stream": true, "web_search": false, "thinking_enabled": false}`.
   - OpenAI 호환이 아니고, 도구 호출 기능도 없다.
-- **응답:** SSE이고 한 줄이 `data: {json}`이며 `data: [DONE]`으로 끝난다.
+- **응답:** SSE이고 한 줄이 `data: {json}`이며 `data: [DONE]`으로 끝난다. `[DONE]` 없이 끝나면 끊긴 스트림이므로 게이트웨이 오류다(끊긴 답을 깨진 JSON으로 다시 부르지 않는다).
   - `{"type": "token", "text"}`
   - `{"type": "error"}`
   - `{"event": "tokens_input", "input", "max_input"}`
@@ -625,14 +625,14 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 - **긴 텍스트는 system 메시지에:** 긴 텍스트를 user 메시지에 넣으면 게이트웨이의 의도 분류기가 약 13k 토큰을 끼워 넣는다. 도구 결과는 전부 system 메시지에 넣고, user 메시지에는 학생 질문만 넣는다.
 - **32k 초과는 조용히 잘림:** 입력이 `max_input`(32,768)을 넘어도 에러 없이 조용히 잘린다. `input >= max_input`이면 예외를 던진다.
 - **기억 없음:** 게이트웨이는 호출 사이를 기억하지 않는다. 질문 하나를 독립적으로 처리한다(다중 턴은 미결 질문 7번).
-- **함수:** `async def chat(messages)`가 `{text, input_tokens, output_tokens, tps, seconds}`를 돌려준다(`tps`는 없으면 `None`). `/api/chat`의 60초 제한이 취소하면 연결도 닫힌다. 실패는 `RuntimeError`(키 없음, `error` 이벤트, `max_input` 도달)나 `httpx.HTTPError`다. `thinking_enabled`는 `LLM_THINKING=1`일 때만 켠다. CLI(2등급)는 `asyncio.run`으로 부른다.
+- **함수:** `async def chat(messages)`가 `{text, input_tokens, output_tokens, tps, seconds}`를 돌려준다(`tps`는 없으면 `None`). `/api/chat`의 60초 제한이 취소하면 연결도 닫힌다. 실패는 `RuntimeError`(키나 `LLM_BASE_URL` 없음, `error` 이벤트, `max_input` 도달, 읽을 수 없는 줄, `[DONE]` 없음)나 `httpx.HTTPError`다. `thinking_enabled`는 `LLM_THINKING=1`일 때만 켠다. CLI(2등급)는 `asyncio.run`으로 부른다.
 
 **에이전트 루프.** 질문 하나에 LLM을 최대 5회 부른다. 모델은 매번 JSON 객체 하나만 출력한다.
 - 도구 호출: `{"tool": "search_notices", "args": {"query": "교환학생", "category": null}}`
 - 답: `{"answer": "...", "refs": ["hq_cat4:11700"], "found": true}`
 - 정보 수정 제안: `{"answer": "학점을 3.8로 바꿀까요?", "confirm_update": {"gpa": 3.8}, "refs": [], "found": true}`
 - JSON이 깨지면 한 번 다시 부른다. 이것도 5회 예산에 센다.
-  - 앞뒤 글자와 코드 펜스는 무시하고 첫 `{...}`를 읽는다. `tool`, `answer`, `found`가 하나도 없어도 깨진 것이다. 연달아 두 번 깨지면 답이 없는 것으로 친다.
+  - 앞뒤 글자와 코드 펜스는 무시하고 첫 번째로 읽히는 `{...}`를 쓴다(JSON으로 읽히지 않는 `{`는 건너뛴다). `tool`, `answer`, `found`가 하나도 없어도 깨진 것이다. 연달아 두 번 깨지면 답이 없는 것으로 친다.
 - **메시지 순서:** `[system 지시문, user 질문, system 이번 질문의 도구 호출과 결과 + "다음 JSON을 내라"]`. 도구 결과를 첫 system 메시지 끝에 붙이면 모델이 결과를 보고도 `found: false`를 냈다(실제 키로 확인).
   - 마지막 system 메시지는 "오늘은 {DEMO_TODAY}이다"로 시작하고, 끝에 Qwen3의 `/no_think`를 붙인다. 게이트웨이의 숨은 system prompt에 실제 날짜가 있어서 모델이 오늘을 헷갈리고 영어로 긴 추론을 냈다(9/20 실제 키로 확인). 도구를 아직 부르지 않았으면 결과 자리에 "아직 도구를 부르지 않았다. 먼저 도구를 불러라"를 넣는다.
 - **`found: false` 되돌리기:** 모델이 도구를 하나도 부르기 전에 `found: false`를 내면 답으로 치지 않고 "먼저 도구를 불러라"를 넣어 다시 부른다. 도구 결과에 공지가 있는데 `found: false`를 내면 한 번만 "결과에 공지 N건이 있다, 이 결과로 답하라"를 넣어 다시 부른다. 둘 다 예산에 센다. 9/20 실제 키로 돌렸을 때 12번 중 9번이 도구를 하나도 부르지 않고 끝났다(첫 호출에서 system 지시문의 `found: false` 예시를 그대로 냈다).
@@ -650,7 +650,7 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 | `check_eligibility(notice_keys?, overrides?, category?)` | `judge` 호출. 가정 질문은 overrides로. `notice_keys`가 없으면 열린 공지 전체(`category`를 주면 그 분야만)를 판정해 지원 가능한 것만 마감순으로 20건까지 준다 | 조건 대조 |
 | `get_plan()` | 계획한 카드와 남은 할 일 | 내 계획 불러오기 |
 
-- **조회 범위:** `check_ok = 1`, `hidden = 0`, `linked_to IS NULL`, 게시일 ≤ 오늘인 카드. `demo_new`는 공개한 학생만 본다. `open`은 목록의 신청 기간 조건을 만족하는지다. `search_notices`는 모르는 category를 무시하고, query가 비면 열린 공지를 마감순으로 5건 준다. `check_eligibility`의 `overrides`는 `PATCH /api/me`와 같은 검증을 거친다. `notice_keys`는 1~10개이거나 null이고, 범위 밖 key는 결과의 `not_found`에 적는다. 모두 범위 밖이면 잘못된 인자다. null이면 결과는 `{"checked", "eligible", "results": [{"key", "title", "apply_end", "category"}]}`이고 단계 설명은 "N건 중 M건 지원 가능"이다. "지금 지원할 수 있는 것", "받을 수 있는 장학금", "이번 달 마감"처럼 공지를 정하지 않은 질문은 검색 5건으로는 답할 수 없어서 더했다(시드 학생은 마감이 가까운 5건이 모두 지원 불가이고, 지원 가능한 첫 카드가 9번째다).
+- **조회 범위:** `check_ok = 1`, `hidden = 0`, `linked_to IS NULL`, 게시일 ≤ 오늘인 카드. `demo_new`는 공개한 학생만 본다. 도구 넷 모두 이 범위만 본다(`get_plan`도 계획에 넣은 뒤 숨기거나 연결된 카드는 빼고, 그 카드의 할 일도 세지 않는다). `open`은 목록의 신청 기간 조건을 만족하는지다. `search_notices`는 모르는 category를 무시하고, query가 비면 열린 공지를 마감순으로 5건 준다. `check_eligibility`의 `overrides`는 `PATCH /api/me`와 같은 검증을 거친다. `notice_keys`는 1~10개이거나 null이고, 범위 밖 key는 결과의 `not_found`에 적는다. 모두 범위 밖이면 잘못된 인자다. null이면 결과는 `{"checked", "eligible", "results": [{"key", "title", "apply_end", "category"}]}`이고 단계 설명은 "N건 중 M건 지원 가능"이다. "지금 지원할 수 있는 것", "받을 수 있는 장학금", "이번 달 마감"처럼 공지를 정하지 않은 질문은 검색 5건으로는 답할 수 없어서 더했다(시드 학생은 마감이 가까운 5건이 모두 지원 불가이고, 지원 가능한 첫 카드가 9번째다).
 - **정보 수정:** 도구로 두지 않는다. `confirm_update`가 오면 화면에 "바꾸기" 버튼을 띄우고, 학생이 누르면 `PATCH /api/me`를 보낸 뒤 목록을 다시 받는다(decisions 21번).
 - **첨부:** 대화에서 첨부를 읽지 않는다. 카드와 원문 저장본만 조회한다.
 
@@ -679,7 +679,7 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 - LLM 동시 실행은 전체 3개다(`asyncio.Semaphore`). 질문이 아니라 llm-x 호출 하나마다 잡는다.
 - 학생당 분당 질문은 5개다(메모리 dict, 최근 60초 기준). 6번째는 LLM을 부르지 않고 `error` 이벤트 하나로 끝난다(HTTP 200). 거절한 질문은 세지 않는다.
 - 질문 하나 전체 제한 시간은 60초다. 넘거나 게이트웨이 오류가 나면 `error` 이벤트를 보낸다. 그 전까지 보낸 `step`은 그대로 둔다. 오류 문구는 모두 "잠시 후 다시 물어봐 주세요"다.
-- 게이트웨이가 읽을 수 없는 줄(JSON이 아니거나 필드가 빠진 SSE 줄)을 보내도 게이트웨이 오류로 본다. 그 밖의 예상 못 한 예외도 스트림을 끊지 않고 로그를 남긴 뒤 `error` 이벤트로 끝낸다. 모델이 문자열이 아닌 `tool`을 내면 잘못된 도구 호출로 되돌려 준다.
+- 게이트웨이가 읽을 수 없는 줄(JSON이 아니거나 필드가 빠지거나 타입이 틀린 SSE 줄)을 보내거나 `[DONE]` 없이 끊겨도 게이트웨이 오류로 본다. DB 연결 실패도 `error` 이벤트로 끝낸다. 그 밖의 예상 못 한 예외도 스트림을 끊지 않고 로그를 남긴 뒤 `error` 이벤트로 끝낸다. 모델이 문자열이 아닌 `tool`을 내면 잘못된 도구 호출로 되돌려 준다.
 - 입력은 300자로 제한한다. 화면은 `maxlength=300`, 서버는 422를 돌려준다. 문자열이 아니거나 공백뿐이어도 422다.
 
 ### 8.5 `admin` (2등급)
@@ -796,7 +796,7 @@ def at_least(value, need: float) -> str:
   - 할 일 `due`가 `apply_end`와 같거나 이전이다. `apply_end`가 NULL인 카드에는 할 일이 없다.
   - `demo_new` 카드가 정확히 1건이다.
   - **시연 준비 검사(`KMU_RELEASE=1`일 때만 돈다):** 숨기지 않은 카드는 모두 `check_ok`가 NULL이 아니고, `DEMO_TODAY`에 목록에 보이는 카드가 1건 이상이고, `demo_new` 카드가 점검됐고 마감 전이다. 팀 점검(6.5의 7번) 전에는 실패하는 것이 맞으므로 평소 `pytest -q`에서는 건너뛴다. 시연 전에 `KMU_RELEASE=1 pytest tests/test_data.py`로 돌린다.
-- **테스트 환경:** `app/db.py`, `app/llm.py`가 import할 때 `.env`를 읽으므로, `tests/conftest.py`가 모든 테스트에서 `LLM_API_KEY`, `LLM_BASE_URL`을 지운다. LLM을 가짜로 바꾸지 않은 테스트가 실제 게이트웨이를 부르지 않게 하기 위해서다.
+- **테스트 환경:** `app/db.py`, `app/llm.py`가 import할 때 `.env`를 읽으므로, `tests/conftest.py`가 import할 때와 모든 테스트에서 `LLM_API_KEY`, `LLM_BASE_URL`을 비운다(`test_llm.py`가 비었는지 확인한다). LLM을 가짜로 바꾸지 않은 테스트가 실제 게이트웨이를 부르지 않게 하기 위해서다.
 - **2등급:** 순수 함수 테스트 하나씩만 둔다. 인용 대조, 첨부 형식 판별, 연결 후보 규칙이다.
 - 커버리지 목표는 두지 않는다. 시연 경로(11절)는 브라우저로 직접 확인한다.
 

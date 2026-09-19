@@ -13,7 +13,8 @@ def parse(lines) -> dict:
     """Fold the gateway's SSE lines into {text, input_tokens, output_tokens, tps}.
 
     Raises RuntimeError on an error event, on input >= max_input (the gateway
-    truncates past it without saying so), or on a line it cannot read.
+    truncates past it without saying so), on a line it cannot read, or when
+    [DONE] never comes (a cut stream).
     """
     out = {"text": "", "input_tokens": 0, "output_tokens": 0, "tps": None}
     for line in lines:
@@ -21,7 +22,7 @@ def parse(lines) -> dict:
             continue  # blank separators between events
         data = line[5:].strip()
         if data == "[DONE]":
-            break
+            return out
         try:
             ev = json.loads(data)
             if ev.get("type") == "error":
@@ -37,7 +38,7 @@ def parse(lines) -> dict:
                 out["tps"] = ev.get("tps")
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             raise RuntimeError(f"unreadable llm-x line: {line!r}") from e
-    return out
+    raise RuntimeError("llm-x stream ended without [DONE]")
 
 
 async def chat(messages: list[dict]) -> dict:
