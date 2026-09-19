@@ -13,6 +13,7 @@
 - 00:02 T03 완료 (5분)
 - 00:02 Checkpoint 0 통과: pytest 13 passed, 1 skipped. `GET /` 200, `/api/config` → today 2026-03-16, sources 30, 추천 질문 6개. headless Chrome(500px)으로 스플래시·홈 틀·탭바·배너·토스트·다크 모드를 찍어 `01-splash.png`, `06-home.png`와 비교
 - 00:06 T12 완료 (2분, D 레인). main에 합침. pytest 26 passed
+- 00:09 T04 완료 (5분, B 레인). main에 합침. pytest 99 passed. A 레인 T06, B 레인 T05 시작
 
 ## 막힘
 
@@ -30,6 +31,7 @@
 - 순서: plan "당일에 달라지는 것"의 "T01 직후에 T02를 가져온 DB로 돌린다"를 따라 T02를 Phase 0에서 메인 세션이 했다. A 레인은 T06부터 한다
 - T03: 온보딩 자리는 제목과 "내 기회 찾기" 버튼만 둔 자리표시로 두고, 버튼이 홈으로 간다(탭바 확인용). T09가 바꾼다
 - T12 (8.4): `data: [DONE]` 없이 스트림이 끝나면 받은 만큼 돌려준다(잘린 답은 에이전트 루프의 깨진 JSON 재시도로 간다). `LLM_BASE_URL`이 비어도 키가 빈 것과 같은 `RuntimeError`. 토큰 이벤트가 안 오면 토큰 수 0. 호출 하나의 httpx 타임아웃 60초. 동시 실행 3개 세마포어는 T14로 미뤘다
+- T04 (8.1): `judge_card`는 `conditions`를 리스트나 DB의 JSON 문자열로 받는다. 구간 끝이 같으면 하나만 쓰는 규칙을 평점 구간에도 적용. `grade`의 null 끝은 제한 없음으로 봤다(6.2는 `admission_year`만 말함). 어학 되묻기 문구는 SPEC 글자 그대로라 "IELTS이나"처럼 조사가 안 맞을 수 있다(지금 DB에는 어학 조건이 없다). 모르는 type은 `ValueError`
 
 ## spec 수정
 
