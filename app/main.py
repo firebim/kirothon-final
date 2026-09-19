@@ -1,20 +1,149 @@
 """FastAPI app: the student screen and the /api routes (SPEC 7, 8.2)."""
 import json
+import math
 import os
+import secrets
+from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 
-from app import db
+from app import db, judge
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 app = FastAPI()
 
+CATEGORIES = ("장학", "인턴·현장실습", "국제교류", "교내활동", "학사·전공",
+              "한국어·문화", "창업", "공모전·경진대회", "자격증·어학")  # SPEC 6.3
+# Number keys and their allowed ends (SPEC 7). Each takes a number, a range {"min", "max"}, or null.
+NUMBERS = {"semesters": (0, 8), "grad_year": (2026, 2029), "gpa": (0, 4.5), "topik": (0, 6),
+           "gpa_last": (0, 4.5), "credits_last": (0, None), "credits_total": (0, None),
+           "income_bracket": (0, 10), "admission_year": (2000, 2026)}
+INTEGERS = {"semesters", "topik"}  # plain integers only, no ranges
+SCORES = {"TOEIC": (10, 990), "TOEFL iBT": (0, 120), "TOEIC Speaking": (0, 200), "IELTS": (0, 9)}
+CHOICES = {"status": ("재학", "휴학", "졸업예정"), "grad_term": ("2월", "8월")}
+PROFILE_KEYS = {*NUMBERS, *CHOICES, "major", "langs", "interests", "history"}  # SPEC 6.4
+
+# SPEC 7 "목록에 보이는 카드", in list order: revealed NEW first, then deadline, then key.
+VISIBLE = """
+SELECT c.* FROM card c JOIN notice n ON n.key = c.notice_key
+WHERE c.check_ok = 1 AND c.hidden = 0 AND c.linked_to IS NULL
+  AND c.apply_end >= ? AND (c.apply_start IS NULL OR c.apply_start <= ?)
+  AND n.posted_date <= ? AND (c.demo_new = 0 OR ? = 1)
+ORDER BY c.demo_new DESC, c.apply_end, c.notice_key
+"""
+
 
 def today() -> str:
     return os.environ.get("DEMO_TODAY") or "2026-03-16"
+
+
+def get_conn():
+    conn = db.connect()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def student(x_student_id: str | None = Header(None), conn=Depends(get_conn)):
+    """The caller's student row. 401 when X-Student-Id is missing or unknown."""
+    row = conn.execute("SELECT * FROM student WHERE id = ?", (x_student_id or "",)).fetchone()
+    if row is None:
+        raise HTTPException(401, "unknown student")
+    return row
+
+
+def number_ok(v, lo, hi, integer=False) -> bool:
+    if isinstance(v, bool) or not isinstance(v, int if integer else (int, float)):
+        return False
+    return math.isfinite(v) and lo <= v and (hi is None or v <= hi)  # isfinite: credits has no top
+
+
+def score_ok(test, score) -> bool:
+    if not isinstance(score, str):
+        return False
+    if test == "OPIc":
+        return score in judge.OPIC
+    if test not in SCORES:
+        return False
+    try:
+        v = float(score)
+    except ValueError:  # "" included
+        return False
+    lo, hi = SCORES[test]
+    return lo <= v <= hi  # also rejects "nan" and "inf"
+
+
+def check_profile(p: dict) -> None:
+    """Raise ValueError when a whole profile breaks the SPEC 7 student-info rules."""
+    if extra := set(p) - PROFILE_KEYS:
+        raise ValueError(f"unknown keys: {sorted(extra)}")
+    for k, (lo, hi) in NUMBERS.items():
+        v = p.get(k)
+        if v is None:
+            continue
+        if isinstance(v, dict) and k not in INTEGERS:
+            ends = [x for x in (v.get("min"), v.get("max")) if x is not None]
+            ok = set(v) == {"min", "max"} and all(number_ok(x, lo, hi) for x in ends) and ends == sorted(ends)
+        else:
+            ok = number_ok(v, lo, hi, k in INTEGERS)
+        if not ok:
+            raise ValueError(f"invalid {k}")
+    for k, allowed in CHOICES.items():
+        if k in p and p[k] not in allowed:
+            raise ValueError(f"invalid {k}")
+    if "major" in p and not (isinstance(p["major"], str) and 1 <= len(p["major"]) <= 50):
+        raise ValueError("invalid major")
+    if "interests" in p and not (isinstance(p["interests"], list) and all(x in CATEGORIES for x in p["interests"])):
+        raise ValueError("invalid interests")
+    langs = p.get("langs", {})
+    if not (isinstance(langs, dict) and all(score_ok(t, s) for t, s in langs.items())):
+        raise ValueError("invalid langs")
+    history = p.get("history", {})
+    if not (isinstance(history, dict) and len(history) <= 100
+            and all(len(f) <= 50 and (v is None or isinstance(v, bool)) for f, v in history.items())):
+        raise ValueError("invalid history")
+
+
+def items(conn, s) -> list[dict]:
+    """Every card visible to student row s, as SPEC 7 list items in list order."""
+    t = today()
+    profile = json.loads(s["profile"])
+    planned = {r[0] for r in conn.execute("SELECT notice_key FROM plan WHERE student_id = ?", (s["id"],))}
+    return [{"key": c["notice_key"], "title": c["title"], "sub": c["sub"], "dept": c["dept"],
+             "category": c["category"], "apply_start": c["apply_start"], "apply_end": c["apply_end"],
+             "is_new": bool(c["demo_new"]), "planned": c["notice_key"] in planned,
+             **judge.judge_card(c, profile)}
+            for c in conn.execute(VISIBLE, (t, t, t, s["revealed_new"]))]
+
+
+def detail(conn, s, item: dict, alt=None) -> dict:
+    """A list item plus the SPEC 7 detail fields. Only GET /api/notices/{key} passes alt."""
+    card = conn.execute("SELECT c.fields, n.url, n.posted_date FROM card c JOIN notice n ON n.key = c.notice_key"
+                        " WHERE c.notice_key = ?", (item["key"],)).fetchone()
+    tasks = conn.execute("SELECT t.id, t.title, t.due, d.task_id IS NOT NULL AS done FROM task_template t"
+                         " LEFT JOIN task_done d ON d.task_id = t.id AND d.student_id = ?"
+                         " WHERE t.notice_key = ? ORDER BY t.ord, t.id", (s["id"], item["key"]))
+    return {**item, "url": card["url"], "posted_date": card["posted_date"], "fields": json.loads(card["fields"]),
+            "tasks": [dict(t) | {"done": bool(t["done"])} for t in tasks], "alt": alt}
+
+
+def me(conn, s) -> dict:
+    return {"profile": json.loads(s["profile"]), "eligible_count": sum(i["eligible"] for i in items(conn, s))}
+
+
+def save_profile(conn, s, profile: dict) -> dict:
+    try:
+        check_profile(profile)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    text = json.dumps(profile, ensure_ascii=False)
+    with conn:
+        conn.execute("UPDATE student SET profile = ? WHERE id = ?", (text, s["id"]))
+    return me(conn, dict(s, profile=text))
 
 
 @app.get("/")
@@ -23,12 +152,56 @@ def index():
 
 
 @app.get("/api/config")
-def config():
-    conn = db.connect()
-    try:
-        sources = conn.execute("SELECT count(DISTINCT source_id) FROM notice").fetchone()[0]
-        row = conn.execute("SELECT value FROM meta WHERE key = 'suggested_questions'").fetchone()
-    finally:
-        conn.close()
+def config(conn=Depends(get_conn)):
+    sources = conn.execute("SELECT count(DISTINCT source_id) FROM notice").fetchone()[0]
+    row = conn.execute("SELECT value FROM meta WHERE key = 'suggested_questions'").fetchone()
     return {"today": today(), "sources": sources,
             "suggested_questions": json.loads(row["value"]) if row else []}
+
+
+@app.post("/api/students")
+def create_student(conn=Depends(get_conn)):
+    sid = secrets.token_urlsafe(16)
+    with conn:
+        conn.execute("INSERT INTO student (id, created_at) VALUES (?, ?)",
+                     (sid, datetime.now().isoformat(timespec="seconds")))
+    return {"id": sid}
+
+
+@app.get("/api/me")
+def get_me(s=Depends(student), conn=Depends(get_conn)):
+    return me(conn, s)
+
+
+@app.put("/api/me")
+def put_me(profile: dict = Body(...), s=Depends(student), conn=Depends(get_conn)):
+    return save_profile(conn, s, profile)
+
+
+@app.patch("/api/me")
+def patch_me(body: dict = Body(...), s=Depends(student), conn=Depends(get_conn)):
+    """Replace the given keys; history merges flag by flag, langs is replaced whole."""
+    profile = json.loads(s["profile"])
+    if isinstance(body.get("history"), dict) and isinstance(profile.get("history"), dict):
+        body["history"] = profile["history"] | body["history"]
+    return save_profile(conn, s, profile | body)
+
+
+@app.get("/api/notices")
+def notices(s=Depends(student), conn=Depends(get_conn)):
+    return {"items": items(conn, s)}
+
+
+@app.get("/api/notices/{key}")
+def notice(key: str, s=Depends(student), conn=Depends(get_conn)):
+    listed = items(conn, s)
+    item = next((i for i in listed if i["key"] == key), None)
+    if item is None:
+        raise HTTPException(404, "not in the list")
+    alt = None
+    if any(r["status"] == "fail" for r in item["rows"]):  # SPEC 8.2
+        ok = [i for i in listed if i["eligible"] and i["key"] != key]
+        same = [i for i in ok if i["category"] == item["category"]]
+        free = [i for i in ok if all(r["type"] == "none" for r in i["rows"])]
+        alt = min(same or free, key=lambda i: (i["apply_end"], i["key"]), default=None)
+    return detail(conn, s, item, alt)
