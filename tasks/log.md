@@ -12,6 +12,7 @@
 - 23:57 T02 완료 (4분). 가져온 `kmu.db`로 통과(당일 관문). `KMU_RELEASE=1`은 "148 cards still need the team check"로 실패(맞음), `kmu-demo.db`는 통과, quote 하나를 바꾼 사본은 실패
 - 00:02 T03 완료 (5분)
 - 00:02 Checkpoint 0 통과: pytest 13 passed, 1 skipped. `GET /` 200, `/api/config` → today 2026-03-16, sources 30, 추천 질문 6개. headless Chrome(500px)으로 스플래시·홈 틀·탭바·배너·토스트·다크 모드를 찍어 `01-splash.png`, `06-home.png`와 비교
+- 00:06 T12 완료 (2분, D 레인). main에 합침. pytest 26 passed
 
 ## 막힘
 
@@ -20,6 +21,7 @@
 ## 사람 확인 대기
 
 <!-- 작업 id 또는 체크포인트, 확인할 것 -->
+- T12: 실제 키로 질문 하나 보내기는 Checkpoint 3의 `/api/chat` 확인으로 대신한다
 - T03 / Checkpoint 0: 실제 브라우저로 스플래시, 탭바, 다크 모드를 눈으로 본다
 
 ## 추측
@@ -27,6 +29,7 @@
 <!-- 작업 id, spec의 어느 절, 무엇을 어떻게 추측했나 -->
 - 순서: plan "당일에 달라지는 것"의 "T01 직후에 T02를 가져온 DB로 돌린다"를 따라 T02를 Phase 0에서 메인 세션이 했다. A 레인은 T06부터 한다
 - T03: 온보딩 자리는 제목과 "내 기회 찾기" 버튼만 둔 자리표시로 두고, 버튼이 홈으로 간다(탭바 확인용). T09가 바꾼다
+- T12 (8.4): `data: [DONE]` 없이 스트림이 끝나면 받은 만큼 돌려준다(잘린 답은 에이전트 루프의 깨진 JSON 재시도로 간다). `LLM_BASE_URL`이 비어도 키가 빈 것과 같은 `RuntimeError`. 토큰 이벤트가 안 오면 토큰 수 0. 호출 하나의 httpx 타임아웃 60초. 동시 실행 3개 세마포어는 T14로 미뤘다
 
 ## spec 수정
 
