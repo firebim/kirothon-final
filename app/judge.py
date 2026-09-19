@@ -1,0 +1,223 @@
+"""Eligibility judgment (SPEC 8.1). Pure functions: a card dict and a profile dict in,
+screen rows out. Knows nothing about the DB or the LLM."""
+import json
+
+OPIC = ["NL", "NM", "NH", "IL", "IM1", "IM2", "IM3", "IH", "AL"]  # low to high (SPEC 6.2)
+FOREIGN = "외국인 유학생"
+
+# Fixed ask-back question per student key (SPEC 8.1). history uses HISTORY_QUESTION.
+QUESTIONS = {
+    "gpa_last": "직전 학기 평점이 어느 구간인가요?",
+    "credits_last": "직전 학기에 몇 학점을 이수했나요?",
+    "credits_total": "지금까지 이수한 학점은 어느 구간인가요?",
+    "income_bracket": "소득 분위가 어느 구간인가요?",
+    "admission_year": "입학 연도가 언제인가요?",
+}
+HISTORY_QUESTION = "'{flag}'에 해당하나요?"
+# Onboarding keys are never asked back; the row sends the student to 내 정보 instead.
+ONBOARDING_ASKS = {
+    "gpa": "평균 학점을 알려주시면 판단할 수 있어요",
+    "major": "학과 정보를 입력해 주시면 확인할 수 있어요",
+    "topik": "TOPIK 성적 갖고 계신가요?",
+    f"history:{FOREIGN}": "신분 정보를 입력해 주시면 확인할 수 있어요",
+}
+
+
+def at_least(value, need: float) -> str:
+    """value >= need? value is a number, an ask-back range {"min", "max"}, or None."""
+    if value is None:
+        return "missing"
+    if isinstance(value, dict):
+        if value.get("min") is not None and value["min"] >= need:
+            return "pass"
+        if value.get("max") is not None and value["max"] < need:
+            return "fail"
+        return "missing"  # the range straddles the threshold
+    return "pass" if value >= need else "fail"
+
+
+def at_most(value, limit: float) -> str:
+    """value <= limit? Same value shapes as at_least."""
+    if value is None:
+        return "missing"
+    if isinstance(value, dict):
+        if value.get("max") is not None and value["max"] <= limit:
+            return "pass"
+        if value.get("min") is not None and value["min"] > limit:
+            return "fail"
+        return "missing"
+    return "pass" if value <= limit else "fail"
+
+
+def between(value, lo, hi) -> str:
+    """lo <= value <= hi, either end None for open."""
+    got = [at_least(value, lo) if lo is not None else "pass",
+           at_most(value, hi) if hi is not None else "pass"]
+    return "fail" if "fail" in got else "missing" if "missing" in got else "pass"
+
+
+def gpa_num(x: float) -> str:
+    """Range ends and choices: 3.80 -> "3.8", 2.00 -> "2.0", 3.79 -> "3.79" (SPEC 8.1 평점 숫자)."""
+    s = f"{x:.2f}"
+    return s[:-1] if s.endswith("0") else s
+
+
+def shown(value, unit="", gpa=False) -> str:
+    """have text for a number, an ask-back range, or None."""
+    if value is None:
+        return ""
+    if not isinstance(value, dict):
+        return f"{value:.2f}" if gpa else f"{value:g}{unit}"
+    num = gpa_num if gpa else (lambda x: f"{x:g}")
+    lo, hi = value.get("min"), value.get("max")
+    if lo is not None and hi is not None:
+        return f"{num(lo)}{unit}" if lo == hi else f"{num(lo)} ~ {num(hi)}{unit}"
+    if lo is not None:
+        return f"{num(lo)}{unit} 이상"
+    if hi is not None:
+        return f"{num(hi)}{unit} 이하"
+    return ""
+
+
+def lang_need(test: str, need) -> str:
+    """Threshold text. IELTS always keeps one decimal ("6.0")."""
+    if test == "IELTS":
+        return f"{float(need):.1f}"
+    return need if test == "OPIc" else f"{need:g}"
+
+
+def lang_ok(test: str, score: str, need) -> bool:
+    if test == "OPIc":
+        return OPIC.index(score) >= OPIC.index(need)
+    return float(score) >= need
+
+
+def ask_text(field, params):
+    if field is None:
+        return None
+    if field in QUESTIONS:
+        return QUESTIONS[field]
+    if field in ONBOARDING_ASKS:
+        return ONBOARDING_ASKS[field]
+    if field == "langs":
+        tests = list(params["any_of"])
+        if len(tests) == 1:
+            return f"{tests[0]} 성적 갖고 계신가요?"
+        return f"{tests[0]}이나 {tests[1]} 성적 갖고 계신가요?"
+    return HISTORY_QUESTION.format(flag=field.removeprefix("history:"))
+
+
+def judge_condition(cond: dict, profile: dict) -> dict:
+    """One condition -> one row of SPEC 7 `rows`, wording per SPEC 8.1."""
+    t, p, label, need = cond["type"], cond["params"], cond["label"], cond["need"]
+    history = profile.get("history") or {}
+    foreign = history.get(FOREIGN) is True
+    have, gap, field, chip = "", "", None, need
+
+    if t == "semesters":
+        v = profile.get("semesters")
+        status, have = at_least(v, p["min"]), shown(v, "학기")
+        if status == "fail":
+            gap = f"이수 학기 {p['min'] - v}학기 부족"
+    elif t == "grade":
+        s = profile.get("semesters")
+        v = None if s is None else min(4, s // 2 + 1)
+        status, have = between(v, p["min"], p["max"]), shown(v, "학년")
+    elif t == "status":
+        v = profile.get("status")
+        status = "missing" if v is None else "pass" if v in p["allowed"] else "fail"
+        have = v or ""
+    elif t == "gpa":
+        chip = f"학점 {need}"
+        field = "gpa" if p["scope"] == "cumulative" else "gpa_last"
+        if foreign and field == "gpa":
+            status, gap = "pending", "유학생 학점 기준은 별도 확인이 필요해요"
+        else:
+            v = profile.get(field)
+            status, have = at_least(v, p["min"]), shown(v, gpa=True)
+            if status == "fail" and not isinstance(v, dict):
+                gap = f"학점 {p['min'] - v:.2f} 부족"
+    elif t == "credits":
+        field = "credits_last" if p["scope"] == "last" else "credits_total"
+        v = profile.get(field)
+        status, have = at_least(v, p["min"]), shown(v, "학점")
+    elif t == "income":
+        field = "income_bracket"
+        v = profile.get(field)
+        status, have = at_most(v, p["max"]), shown(v, "분위")
+    elif t == "admission_year":
+        field = "admission_year"
+        v = profile.get(field)
+        status, have = between(v, p["min"], p["max"]), shown(v, "년")
+    elif t == "major":
+        field = "major"
+        v = profile.get("major")
+        status = "missing" if v is None else "pass" if v in p["majors"] else "fail"
+        have = v or ""
+    elif t == "history":
+        field = f"history:{p['flag']}"
+        v = history.get(p["flag"])
+        status = "missing" if v is None else "pass" if v == p["must"] else "fail"
+        have = "" if v is None else "예" if v else "아니오"
+        chip = f"{label}: {need}"
+        if status == "fail":
+            gap = chip
+    elif t == "topik":
+        field = "topik"
+        v = profile.get("topik")
+        if not v:  # null or 0 ("아직 없어요")
+            status, gap = "missing", "한국어능력(TOPIK) 정보 필요"
+        else:
+            status, have = at_least(v, p["min"]), f"TOPIK {v}급"
+            if status == "fail":
+                gap = f"TOPIK {p['min']}급 이상 필요"
+    elif t == "lang":
+        any_of = p["any_of"]
+        first = next(iter(any_of))
+        chip = f"{first} {lang_need(first, any_of[first])} 이상"
+        langs = profile.get("langs") or {}
+        passed = [k for k in any_of if k in langs and lang_ok(k, langs[k], any_of[k])]
+        if foreign:
+            status, gap = "pending", "유학생 어학 기준은 별도 확인이 필요해요"
+        elif not langs:
+            status, gap, field = "missing", "어학 정보 필요", "langs"
+        elif passed:
+            k = passed[0]
+            status, have, chip = "pass", f"{k} {langs[k]}", f"{k} {lang_need(k, any_of[k])} 이상"
+        else:
+            have = ", ".join(f"{k} {s}" for k, s in langs.items())
+            if any(k in langs for k in any_of):
+                status, gap = "fail", f"{first} {lang_need(first, any_of[first])} 필요"
+            else:
+                status, gap = "missing", f"{first} 등 어학 기준 확인 필요"
+    elif t == "none":
+        status = "pass"
+    elif t == "unresolved":
+        status, chip = "pending", f"{label} {need}"
+    else:
+        raise ValueError(f"unknown condition type: {t}")
+
+    if status != "missing":
+        field = None
+    if status != "pass" and not gap:
+        gap = {"missing": f"{label} 정보 필요", "pending": f"{label} 확인 중"}.get(status, f"{need} 대상")
+
+    if t == "lang" and (status == "fail" or (status == "missing" and field is None)):
+        tip = " / ".join(f"{k} {lang_need(k, x)} 이상" for k, x in p["any_of"].items())
+    else:
+        ok = f"{p['flag']}: {have}" if t == "history" else f"내 {label} {have}" if have else need
+        tip = {"pass": ok, "fail": f"{ok} · {gap}",
+               "missing": gap if have else "입력하지 않음", "pending": gap}[status]
+
+    return {"type": t, "label": label, "need": need, "status": status, "have": have, "gap": gap,
+            "chip": chip, "tip": tip, "field": field, "ask": ask_text(field, p)}
+
+
+def judge_card(card: dict, profile: dict) -> dict:
+    """{"eligible", "gap", "rows"}. conditions may still be the card column's JSON string."""
+    conds = card["conditions"]
+    if isinstance(conds, str):
+        conds = json.loads(conds)
+    rows = [judge_condition(c, profile) for c in conds]
+    bad = next((r for r in rows if r["status"] != "pass"), None)
+    return {"eligible": bad is None, "gap": None if bad is None else bad["gap"], "rows": rows}
