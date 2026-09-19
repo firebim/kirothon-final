@@ -1,18 +1,33 @@
 """Ask agent (SPEC 8.4), the only agent that runs inside the app. Per question the LLM picks a
 tool, code runs it against the cards and the judge, and rules check the answer.
-The /api/chat route and its limits (T14) sit on top of run()."""
+POST /api/chat streams it as NDJSON under the outside-user limits.
+app.main includes this router at its end, so import app.main first (uvicorn and conftest do)."""
+import asyncio
 import json
+import logging
 import math
 import re
 import time
 from collections import Counter
 from datetime import datetime
 
-from app import judge, llm
-from app.main import CATEGORIES, check_profile, items, today
+from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+
+from app import db, judge, llm
+from app.main import CATEGORIES, check_profile, items, student, today
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
 
 BUDGET = 5  # LLM calls per question
 MISS = "공지에서 찾을 수 없어요"
+ERROR = {"type": "error", "text": "잠시 후 다시 물어봐 주세요"}
+MAX_CHARS, PER_MINUTE, TIMEOUT = 300, 5, 60
+llm_slots = asyncio.Semaphore(3)  # llm-x calls in flight, across all questions
+# ponytail: in-memory per-process counters that never forget a student id; a shared store
+# (and pruning) if this ever runs as more than one process or for many students.
+recent = {}  # student id -> monotonic times of questions in the last minute
 # ponytail: each tool result is cut at a fixed length to stay far below max_input,
 # measure the real token counts and cut by tokens if answers lose needed detail.
 RESULT_CHARS = 3000
@@ -213,7 +228,8 @@ async def run(conn, s, question: str):
         start = time.monotonic()
         tail = "이번 질문의 도구 호출과 결과:\n" + ("\n\n".join(log) or "없음") \
             + "\n\n" + (LAST if call == BUDGET else NEXT)
-        out = await llm.chat(head + [{"role": "system", "content": tail}])
+        async with llm_slots:
+            out = await llm.chat(head + [{"role": "system", "content": tail}])
         obj = read_json(out["text"])
         if obj is None:
             broken += 1
@@ -255,3 +271,47 @@ async def run(conn, s, question: str):
                "arg": ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in shown.items()),
                "detail": detail, "ms": round((time.monotonic() - start) * 1000)}
     yield miss(conn, s, question)
+
+
+def allow(sid: str) -> bool:
+    """At most PER_MINUTE questions per student in any 60 s. A refused one is not counted."""
+    now = time.monotonic()
+    times = [t for t in recent.get(sid, []) if now - t < 60]
+    ok = len(times) < PER_MINUTE
+    if ok:
+        times.append(now)
+    recent[sid] = times
+    return ok
+
+
+def ndjson(event: dict) -> str:
+    return json.dumps(event, ensure_ascii=False) + "\n"
+
+
+async def stream(s, question: str):
+    """NDJSON lines. Any failure (gateway, timeout, a bug) ends with one error event;
+    steps already sent stay."""
+    if not allow(s["id"]):
+        yield ndjson(ERROR)
+        return
+    conn = db.connect()  # its own connection: the stream outlives the request's dependencies
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            async for event in run(conn, s, question):
+                yield ndjson(event)
+    except Exception:
+        logger.exception("chat failed: %r", question)
+        yield ndjson(ERROR)
+    finally:
+        conn.close()
+
+
+@router.post("/api/chat")
+async def chat_route(body: dict = Body(...), s=Depends(student)):
+    """SPEC 7, 8.4. 422 when message is not a string, blank, or over 300 characters."""
+    message = body.get("message")
+    if not isinstance(message, str) or not message.strip() or len(message) > MAX_CHARS:
+        raise HTTPException(422, f"message must be 1-{MAX_CHARS} characters")
+    # ponytail: tools run blocking sqlite on the event loop; they take tens of ms, move them to
+    # a thread if many students chat at once.
+    return StreamingResponse(stream(s, message), media_type="application/x-ndjson")

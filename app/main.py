@@ -322,3 +322,7 @@ def reveal_new(s=Depends(student), conn=Depends(get_conn)):
     if not changed:
         return {"items": []}
     return {"items": [i for i in items(conn, dict(s, revealed_new=1)) if i["is_new"]]}
+
+
+from app import chat  # noqa: E402  app.chat imports this module, so it comes last
+app.include_router(chat.router)

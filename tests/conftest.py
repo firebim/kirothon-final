@@ -1,6 +1,6 @@
 import pytest
 
-import app.db  # noqa: F401  loads .env first, so the fixture below wins
+import app.main  # noqa: F401  loads .env first (so the fixture below wins) and app.chat after it
 
 
 @pytest.fixture(autouse=True)
