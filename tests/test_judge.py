@@ -384,5 +384,6 @@ def test_alerts_only_when_they_apply():
 
 
 def test_limits_match_the_profile_validation():
+    from app.judge import LIMITS
     from app.main import NUMBERS
-    assert judge.LIMITS == {k: NUMBERS[k] for k in judge.LIMITS}
+    assert LIMITS == {k: NUMBERS[k] for k in LIMITS}
