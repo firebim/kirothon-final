@@ -15,6 +15,7 @@
 - 00:06 T12 완료 (2분, D 레인). main에 합침. pytest 26 passed
 - 00:09 T04 완료 (5분, B 레인). main에 합침. pytest 99 passed. A 레인 T06, B 레인 T05 시작
 - 00:13 T05 완료 (3분, B 레인). main에 합침. pytest 121 passed
+- 00:17 T06 완료 (7분, A 레인). main에 합침. pytest 207 passed. A 레인 T07, D 레인 T13 시작. C 레인에 API가 main에 있다고 알림
 
 ## 막힘
 
@@ -34,7 +35,10 @@
 - T12 (8.4): `data: [DONE]` 없이 스트림이 끝나면 받은 만큼 돌려준다(잘린 답은 에이전트 루프의 깨진 JSON 재시도로 간다). `LLM_BASE_URL`이 비어도 키가 빈 것과 같은 `RuntimeError`. 토큰 이벤트가 안 오면 토큰 수 0. 호출 하나의 httpx 타임아웃 60초. 동시 실행 3개 세마포어는 T14로 미뤘다
 - T04 (8.1): `judge_card`는 `conditions`를 리스트나 DB의 JSON 문자열로 받는다. 구간 끝이 같으면 하나만 쓰는 규칙을 평점 구간에도 적용. `grade`의 null 끝은 제한 없음으로 봤다(6.2는 `admission_year`만 말함). 어학 되묻기 문구는 SPEC 글자 그대로라 "IELTS이나"처럼 조사가 안 맞을 수 있다(지금 DB에는 어학 조건이 없다). 모르는 type은 `ValueError`
 - T05 (8.1): `ask`는 호출하는 쪽이 보이는 카드만 목록 순서로 넘긴다고 본다(순수 함수 유지). 경계값은 `missing` 행의 기준값에서만 뽑는다. 좁힌 뒤 빈 선택지는 뺀다. 알림은 할 일마다 `today` 하나, 카드마다 `deadline` 하나
+- T06 (7): 학생 정보 검증에서 `income_bracket` 같은 키의 구간 끝이 정수인지, `grad_year`가 정수인지는 보지 않는다(7절은 `semesters`, `topik`만 정수만 받는다고 적었다). `student.created_at`은 초까지의 로컬 ISO 시각
 
 ## spec 수정
 
 <!-- 작업 id, 고친 절, 무엇을 왜 -->
+- T06, 7절 학생 정보 검증: 숫자가 아닌 키(`status`, `grad_term`, `major`, `interests`, `langs`, `history`)의 null은 422. 구간 값은 `min`, `max` 둘 다 있어야 한다. 규칙이 없어 추측해야 했던 곳이다
+- T06, 8.2 `alt`: 마감이 같으면 `key` 오름차순으로 앞의 것
