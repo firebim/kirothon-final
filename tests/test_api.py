@@ -187,7 +187,8 @@ def test_detail_planned_tasks_and_posted_date(conn, client, cards):
 
 
 @pytest.mark.parametrize("method,path", [
-    ("get", "/api/me"), ("put", "/api/me"), ("patch", "/api/me"), ("get", "/api/notices"), ("get", "/api/notices/a:1")])
+    ("get", "/api/me"), ("put", "/api/me"), ("patch", "/api/me"), ("get", "/api/notices"), ("get", "/api/notices/a:1"),
+    ("get", "/api/notices/a:1/raw"), ("post", "/api/judge"), ("get", "/api/ask")])
 @pytest.mark.parametrize("headers", [{}, {"X-Student-Id": "nobody"}])
 def test_unknown_student_401(client, cards, method, path, headers):
     assert client.request(method, path, json={}, headers=headers).status_code == 401
@@ -261,3 +262,114 @@ def test_valid_profile_200(client, patch):
     h = new_student(client)
     r = client.put("/api/me", json=PROFILE | patch, headers=h)
     assert r.status_code == 200 and r.json()["profile"] == PROFILE | patch
+
+
+# --- T07: raw sheet, what-if judge, ask-back (SPEC 7, 8.1, 10.1 A7, A10) ---
+
+GPA_LAST3 = cond("gpa", {"min": 3.0, "scope": "last"}, "직전 학기 평점", "3.0 이상")
+SCHOLAR = cond("history", {"flag": "교내장학 수혜", "must": False}, "교내장학 수혜", "수혜하지 않음")
+
+
+@pytest.fixture
+def pending(conn):
+    add_card(conn, "k:1", [GPA_LAST], apply_end="2026-03-20")           # gpa_last >= 3.5 missing
+    add_card(conn, "k:2", [GPA_LAST3], apply_end="2026-03-21")          # gpa_last >= 3.0 missing
+    add_card(conn, "k:3", [SW, GPA_LAST], apply_end="2026-03-22")       # fail + missing
+    add_card(conn, "k:4", [GPA_LAST, GPA_LAST3], hidden=1)             # hidden
+
+
+def gpa_last_statuses(client, h):
+    listed = client.get("/api/notices", headers=h).json()["items"]
+    return {i["key"]: [r["status"] for r in i["rows"] if r["label"] == "직전 학기 평점"] for i in listed}
+
+
+def test_ask_answer_decides_unlocked_rows(client, pending):
+    h = new_student(client)
+    assert client.get("/api/ask", headers=h).json() == {
+        "field": "gpa_last", "question": "직전 학기 평점이 어느 구간인가요?", "unlock": 2,  # k:3 has a fail
+        "choices": [{"label": "3.5 이상", "value": {"min": 3.5, "max": None}},
+                    {"label": "3.0 ~ 3.5", "value": {"min": 3.0, "max": 3.49}},
+                    {"label": "3.0 미만", "value": {"min": None, "max": 2.99}}]}
+    assert client.patch("/api/me", json={"gpa_last": {"min": 3.0, "max": 3.49}}, headers=h).status_code == 200
+    assert gpa_last_statuses(client, h) == {"k:1": ["fail"], "k:2": ["pass"], "k:3": ["fail"]}
+    assert client.get("/api/ask", headers=h).json() is None
+
+
+def test_ask_history_answer(conn, client):
+    add_card(conn, "h:1", [SCHOLAR])
+    h = new_student(client)
+    card = client.get("/api/ask", headers=h).json()
+    assert card == {"field": "history:교내장학 수혜", "question": "'교내장학 수혜'에 해당하나요?", "unlock": 1,
+                    "choices": [{"label": "예", "value": True}, {"label": "아니오", "value": False}]}
+    client.patch("/api/me", json={"history": {"교내장학 수혜": False}}, headers=h)
+    item = client.get("/api/notices", headers=h).json()["items"][0]
+    assert (item["eligible"], item["rows"][0]["status"]) == (True, "pass")
+
+
+def test_ask_with_field(client, pending):
+    h = new_student(client)
+    r = client.get("/api/ask", params={"field": "gpa_last"}, headers=h)
+    assert r.json()["unlock"] == 3                             # A10: k:3 counts despite its fail
+    for field in ["gpa", "history:외국인 유학생", "없는키", "langs", ""]:
+        assert client.get("/api/ask", params={"field": field}, headers=h).status_code == 422  # A10
+    assert client.get("/api/ask", params={"field": "credits_last"}, headers=h).json() is None
+
+
+def test_ask_ignores_hidden_cards(conn, client):
+    add_card(conn, "k:4", [GPA_LAST], hidden=1)                  # A7
+    h = new_student(client)
+    assert client.get("/api/ask", headers=h).json() is None
+    assert client.get("/api/ask", params={"field": "gpa_last"}, headers=h).json() is None
+
+
+def test_raw_sheet(conn, client):
+    body, att = "지원 자격: 평점 3.0 이상인 재학생", "신청 대상: 재학생 (재학생만)"
+    conds = [cond("gpa", {"min": 3.0, "scope": "cumulative"}, "평균 학점", "3.0 이상", "c1") | {"source_id": 101, "quote": "평점 3.0 이상"},
+             cond("status", {"allowed": ["재학"]}, "학적", "재학생", "c2") | {"source_id": 102, "quote": "재학생"},
+             cond("unresolved", {"reason": "못 찾음"}, "지원 자격", "확인 중", "c3") | {"source_id": None, "quote": ""}]
+    add_card(conn, "r:1", conds)
+    conn.executemany("INSERT INTO raw_source VALUES (?, 'r:1', ?, ?, ?, ?, ?, ?)", [
+        (102, 2, "attachment", "붙임1.pdf", "https://x/f.pdf", att, None),
+        (101, 1, "body", "본문", "https://x/r:1", body, None),
+        (103, 3, "image", "이미지 1", "https://x/i.png", "재학생 평점 3.0 이상", "high")])
+    conn.commit()
+    h = new_student(client)
+    assert client.get("/api/notices/r:1/raw", headers=h).json() == {
+        "path": "본문 → 붙임1.pdf → 이미지 1",
+        "sections": [
+            {"kind": "body", "label": "본문", "url": "https://x/r:1", "text": body, "highlights": [[7, 16]]},
+            {"kind": "attachment", "label": "붙임1.pdf", "url": "https://x/f.pdf", "text": att, "highlights": [[7, 10]]},
+            {"kind": "image", "label": "이미지 1", "url": "https://x/i.png", "text": "재학생 평점 3.0 이상", "highlights": []}]}
+    assert body[7:16] == "평점 3.0 이상" and att[7:10] == "재학생"   # [start, end), first occurrence only
+
+
+def test_raw_sheet_404(conn, client, cards):
+    h = new_student(client)
+    assert client.get("/api/notices/b:2/raw", headers=h).status_code == 404
+    assert client.get("/api/notices/zz:9/raw", headers=h).status_code == 404
+
+
+def test_judge_what_if_saves_nothing(client, cards):
+    h = new_student(client)
+    r = client.post("/api/judge", json={"notice_keys": ["a:1", "a:4"], "overrides": {"gpa": 2.8}}, headers=h)
+    assert [(j["eligible"], j["gap"]) for j in r.json()] == [(False, "학점 0.20 부족"),
+                                                            (False, "직전 학기 평점 정보 필요")]
+    assert r.json()[0]["rows"][0]["tip"] == "내 평균 학점 2.80 · 학점 0.20 부족"   # J15
+    r = client.post("/api/judge", json={"notice_keys": ["a:4"], "overrides": {"gpa_last": {"min": 3.8, "max": None}}},
+                    headers=h)
+    [j] = r.json()
+    assert (j["eligible"], j["gap"], j["rows"][0]["status"], j["rows"][0]["have"]) == (True, None, "pass", "3.8 이상")
+    assert client.post("/api/judge", json={"notice_keys": ["a:1"]}, headers=h).json()[0]["eligible"] is True
+    assert client.get("/api/me", headers=h).json()["profile"] == PROFILE    # not saved
+
+
+@pytest.mark.parametrize("overrides", [{"gpa": 9}, {"semesters": 4.5}, {"lang_type": "TOEIC"}, {"history": ["x"]},
+                                       {"history": {f"f{i}": True for i in range(100)}}])
+def test_judge_bad_overrides_422(client, cards, overrides):
+    h = new_student(client)
+    assert client.post("/api/judge", json={"notice_keys": ["a:1"], "overrides": overrides}, headers=h).status_code == 422
+
+
+def test_judge_unlisted_key_404(client, cards):
+    h = new_student(client)
+    assert client.post("/api/judge", json={"notice_keys": ["a:1", "b:2"]}, headers=h).status_code == 404
