@@ -305,6 +305,16 @@ select.inp option { color: #191F28; }
 .dhead .lede { margin-top: 0; }
 .links { display: flex; flex-wrap: wrap; gap: 0 16px; }
 
+/* ask-back: home card and answers under a detail row (SPEC 8.3 UI 변경) */
+.askq { font-size: 18px; font-weight: 700; line-height: 1.4; margin: 8px 0 14px; }
+
+/* 5.6 raw sheet with sources and quote marks (SPEC 8.3) */
+.rawpath { font-size: 14px; color: var(--sub); overflow-wrap: anywhere; }
+.rawhead { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.rawhead .label { min-width: 0; overflow-wrap: anywhere; }
+.rawhead .tb { flex: none; }
+.raw mark { background: var(--accent-weak); color: var(--accent); border-radius: 3px; }
+
 /* wide screens */
 @media (min-width: 768px) {
   .top, .top > .col, .topbar { height: 72px; }
@@ -427,6 +437,9 @@ const state = {
   filter: [],       // home category filter; [] = "전체"
   open: {},         // home folds opened: { 2: true, ... } by group
   detail: null,     // /api/notices/{key}
+  ask: null,        // /api/ask: the home ask-back card or null
+  askHidden: [],    // fields answered "모르겠어요" this visit
+  inline: null,     // detail: { field, card } whose choices are open under that row
 };
 
 // ---------- API ----------
@@ -450,13 +463,17 @@ async function newStudent() {
   const r = await api('POST', '/api/students');
   state.sid = r.id;
   try { localStorage.setItem(SID_KEY, r.id); } catch (e) { /* private mode: this visit only */ }
-  Object.assign(state, { profile: {}, eligibleCount: 0, items: [], filter: [], open: {}, draft: seed() });
+  Object.assign(state, { profile: {}, eligibleCount: 0, items: [], ask: null, askHidden: [], filter: [], open: {}, draft: seed() });
 }
 const setMe = me => { state.profile = me.profile; state.eligibleCount = me.eligible_count; };
-async function loadNotices() {
-  state.items = (await api('GET', '/api/notices')).items;
+// The list and the home ask-back card always come together (SPEC 8.3).
+async function loadList() {
+  const [n, a] = await Promise.all([api('GET', '/api/notices'), api('GET', '/api/ask')]);
+  state.items = n.items;
+  state.ask = a;
   if (state.screen === 'home') render();
 }
+const fetchDetail = key => api('GET', `/api/notices/${encodeURIComponent(key)}`);
 
 // ---------- toast, push banner ----------
 let toastTimer;
@@ -482,6 +499,28 @@ function renderSheet() {
   $('#layer').innerHTML = fn ? `<div class="dim-bg" data-act="closeSheet">
     <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(s.label || '')}"><div class="handle"></div>${fn(s)}</div></div>` : '';
 }
+// Quote marks: highlights are Python (code point) positions, [start, end) (SPEC 7).
+function marked(text, hs) {
+  const cp = [...text];
+  let out = '', at = 0;
+  for (let [a, b] of hs) {
+    a = Math.max(a, at);
+    if (b <= a) continue;
+    out += esc(cp.slice(at, a).join('')) + `<mark>${esc(cp.slice(a, b).join(''))}</mark>`;
+    at = b;
+  }
+  return out + esc(cp.slice(at).join(''));
+}
+SHEETS.raw = s => {
+  const it = state.detail;
+  return `<h2 class="sheet-title">공지 원문</h2><p class="rawpath">${esc(s.raw.path)}</p>
+    <p class="label">${esc(it.dept)} 게시판 · ${longDate(it.posted_date)} 게시</p>
+    ${s.raw.sections.map(x => `<section><div class="rawhead"><span class="label">${esc(x.label)}</span>` +
+      `<a class="tb" href="${esc(safeUrl(x.url))}" target="_blank" rel="noopener">출처 열기</a></div>` +
+      (x.text ? `<div class="raw">${marked(x.text, x.highlights)}</div>` : '') + '</section>').join('')}
+    <a class="tb" href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener">국민대 공지사항 게시판에서 보기</a>
+    <button class="cta weak" data-act="closeSheet">닫기</button>`;
+};
 function openSheet(sheet) { state.sheet = sheet; state.tip = null; renderSheet(); }
 function closeSheet() { state.sheet = null; renderSheet(); }
 
@@ -523,6 +562,16 @@ function noticeRow(it) {
     `<span class="row-main"><span class="row-title">${it.is_new ? '<span class="new">NEW</span>' : ''}${esc(it.title)}</span>` +
     `<span class="row-sub">${sub}</span></span>${I.chev}</button>${chipRow(it)}</div>`;
 }
+
+// Home ask-back card (SPEC 8.3 UI 변경): card and choice chips of ui-spec 3.
+function askCard() {
+  const a = state.ask;
+  if (!a || state.askHidden.includes(a.field)) return '';
+  return `<div class="card"><p class="label">확인이 필요한 공지 ${a.unlock}개</p><p class="askq">${esc(a.question)}</p>` +
+    `<div class="chips">${choiceChips('home', a)}<button class="chip" data-act="askSkip" data-field="${esc(a.field)}">모르겠어요</button></div></div>`;
+}
+const choiceChips = (src, card) => card.choices.map((c, i) =>
+  `<button class="chip" data-act="answer" data-src="${src}" data-i="${i}">${esc(c.label)}</button>`).join('');
 
 // ---------- form fields (onboarding and profile, ui-spec 5.9) ----------
 const fieldBox = (label, inner, id) => `<div class="field">${id
@@ -624,7 +673,7 @@ async function saveProfile() {
     setMe(await api('PUT', '/api/me', p));
     const el = $('#p-count');
     if (el) el.innerHTML = countText();
-    await loadNotices();
+    await loadList();
   } catch (e) { apiError(e); }
 }
 function edited() { render(); if (state.screen === 'profile') scheduleSave(); }
@@ -682,6 +731,7 @@ const SCREENS = {
           <div class="hstat">${f.length ? `<span class="label">전체 ${total}개 중</span>` : ''}
           <button class="pill" data-act="refresh"><i class="dot"></i>공지 새로고침 · ${t ? `${t.getMonth() + 1}월 ${t.getDate()}일 기준` : ''}${I.refresh}</button></div></div>
         <div class="hbody">
+          ${askCard()}
           <div class="cats"><button class="chip" data-act="allCats" aria-pressed="${!f.length}">전체</button>${catsFor(isIntl()).map(c =>
             `<button class="chip" data-act="cat" data-v="${c}" aria-pressed="${f.includes(c)}">${c}</button>`).join('')}</div>
           <div class="card">${list}${fold(3, n => `정보를 더 입력하면 판단할 수 있어요 ${n}건`)}${fold(4, n => `아직 확인 중인 공지 ${n}개`)}${fold(2, n => `조건이 안 맞는 공지 ${n}개`)}</div>
@@ -713,7 +763,8 @@ const SCREENS = {
         <p class="lede">${longDate(it.apply_end)} 마감 · ${dday(it.apply_end)}</p></div>
         <div class="band"></div>
         <section class="sec"><div class="verdict"><span class="vicon ${tone}">${icon}</span>${verdict}</div>${chipRow(it, true)}
-          ${asks.map(r => `<div class="askrow"><span>${esc(r.ask)}</span><button class="tb" data-act="askField" data-field="${esc(r.field)}">입력하기</button></div>`).join('')}</section>
+          ${asks.map(r => `<div class="askrow"><span>${esc(r.ask)}</span><button class="tb" data-act="askField" data-field="${esc(r.field)}">입력하기</button></div>` +
+            (state.inline?.field === r.field ? `<div class="chips" id="inline-ask">${choiceChips('detail', state.inline.card)}</div>` : '')).join('')}</section>
         ${g === 2 && it.alt ? `<div class="band"></div><section class="sec"><h2 class="sec-title">대신 이건 지원할 수 있어요</h2><div class="box">${noticeRow(it.alt)}</div></section>` : ''}
         ${steps ? `<div class="band"></div><section class="sec"><h2 class="sec-title">준비할 것</h2><div class="steps">${steps}</div>
           ${it.planned ? '' : '<div class="askrow">계획에 넣으면 하나씩 체크할 수 있어요</div>'}</section>` : ''}
@@ -786,7 +837,7 @@ const ACTIONS = {
       const me = await api('GET', '/api/me');
       setMe(me);
       if (!Object.keys(me.profile).length) { state.draft = seed(); return go('ob1'); }
-      await loadNotices();
+      await loadList();
       go('home');  // a returning visit starts without a filter
     } catch (e) {
       if (!e.handled) { apiError(e); go('ob1'); }
@@ -841,7 +892,7 @@ const ACTIONS = {
       const cats = catsFor(state.draft.intl);  // first home: interests that have a filter chip (SPEC 8.3)
       state.filter = state.draft.interests.filter(c => cats.includes(c));
       state.open = {};
-      await loadNotices();
+      await loadList();
       go('home');
     } catch (e) { apiError(e); }
   },
@@ -855,11 +906,49 @@ const ACTIONS = {
   // detail
   async detail(d) {
     try {
-      state.detail = await api('GET', `/api/notices/${encodeURIComponent(d.key)}`);
+      state.detail = await fetchDetail(d.key);
+      state.inline = null;
       go('detail');
     } catch (e) { apiError(e); }
   },
-  askField(d) { if (ONBOARD_FIELDS.includes(d.field)) go('profile'); },  // ask-back keys: T10
+  // "입력하기": onboarding keys go to 내 정보; ask-back keys open that key's choices under the row (SPEC 8.3).
+  async askField(d) {
+    if (ONBOARD_FIELDS.includes(d.field)) return go('profile');
+    if (state.inline?.field === d.field) { state.inline = null; return render(); }
+    try {
+      const card = await api('GET', `/api/ask?field=${encodeURIComponent(d.field)}`);
+      if (!card) return;
+      state.inline = { field: d.field, card };
+      render();
+      $('#inline-ask')?.scrollIntoView({ block: 'nearest' });
+    } catch (e) { apiError(e); }
+  },
+  async raw() {
+    try {
+      const raw = await api('GET', `/api/notices/${encodeURIComponent(state.detail.key)}/raw`);
+      openSheet({ kind: 'raw', label: '공지 원문', raw });
+      $('#layer mark')?.scrollIntoView({ block: 'center' });  // open at the first quote (SPEC 8.3)
+    } catch (e) { apiError(e); }
+  },
+
+  // ask-back answers (home card, detail row): PATCH, then list and detail again (SPEC 7, 8.3)
+  async answer(d) {
+    const card = d.src === 'home' ? state.ask : state.inline?.card;
+    if (!card) return;
+    const v = card.choices[+d.i].value;
+    const flag = card.field.startsWith('history:') && card.field.slice('history:'.length);
+    try {
+      setMe(await api('PATCH', '/api/me', flag ? { history: { [flag]: v } } : { [card.field]: v }));
+      if (state.screen === 'detail') {
+        state.detail = await fetchDetail(state.detail.key);
+        state.inline = null;
+        render();
+      }
+      await loadList();
+      toast(`공지 ${card.unlock}개가 정리됐어요`);
+    } catch (e) { apiError(e); }
+  },
+  askSkip(d) { state.askHidden.push(d.field); render(); },  // hidden until reload
 };
 
 document.addEventListener('click', e => {
