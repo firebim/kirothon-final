@@ -712,9 +712,9 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
 
 - **채울 필드:** category, sub, apply_start, apply_end, conditions, fields, 준비할 일
 - **도구:**
-  - `read_attachment(name)`: PDF는 pypdf로, DOCX·HWPX는 stdlib zipfile의 XML로 변환한다. 나머지 형식은 열람 불가다.
+  - `read_attachment(name)`: PDF는 pypdf로, DOCX·HWPX는 stdlib zipfile의 XML로 변환한다. 나머지 형식은 열람 불가다. 형식은 파일 이름이 아니라 내용으로 가린다(`%PDF`, zip 안의 `word/document.xml` 또는 `Contents/section*.xml`). 받지 못했거나 글자가 없어도 열람 불가다.
   - `read_image(n)`: 준비된 `raw_source(kind='image')`를 조회한다. 없으면 열람 불가다.
-  - `follow_link(url)`: `*.kookmin.ac.kr`만 허용한다. HTML은 stdlib `html.parser`로 텍스트를 뽑는다.
+  - `follow_link(url)`: `*.kookmin.ac.kr`만 허용한다(리다이렉트 뒤 주소도 본다). HTML은 stdlib `html.parser`로 텍스트를 뽑는다. 링크는 열지 못해도 모델에게 알리기만 하고 열람 불가 조건을 만들지 않는다.
   - `finish`
 - **루프:**
   1. LLM이 다음 도구를 고른다.
@@ -725,13 +725,18 @@ UI 시안의 `missing`(입력 안 함)과 `unknown`(기준 확인 필요)은 화
   - LLM 호출 한 번이 1과 3을 함께 한다. 지금까지 읽은 원문 전부로 카드를 다시 채우고 다음 도구를 고른다. 8콜은 LLM 호출 수이고 깨진 JSON도 센다.
   - 인용 대조나 6.2 표에 걸린 조건은 이유를 붙여 다시 묻는다. 모델이 `finish`를 골라도 버린 값이 있으면 빈 필드로 보고 다시 묻는다.
   - 원문과 결과는 루프가 끝날 때 한 트랜잭션으로 쓴다. 중간에 실패하면 아무것도 쓰지 않는다.
+  - 모델 출력: `{"card": {category, sub, apply_start, apply_end, conditions, fields, tasks}, "next": {"tool", "arg"}}` 또는 `{"skip": 이유}`. 조건의 `source`는 읽은 원문 번호(1부터)이고, 쓸 때 `raw_source.id`로 바꾼다. 원문은 system 메시지에 하나당 6천 자, 모두 1만 8천 자까지 싣고, user 메시지에는 key와 제목만 넣는다.
+  - 조건 검사: 인용 대조, 6.2 표의 params, `major`의 학과 이름이 화면의 `DEPTS`(`static/index.html`) 안인지. 카드 검사: category 9종, 날짜 형식, `apply_start` ≤ `apply_end`.
+  - `finish`를 골랐는데 조건이 비었으면(버린 값은 없고) 더 묻지 않고 못 찾음으로 끝낸다.
 - **종료:**
   - 조건을 모두 채웠거나, 인용이 있는 조건 없음(`none`)이면 카드를 쓴다(`interpreted_by = 'agent'`, `check_ok = NULL`).
   - 못 찾음, 열람 불가, `confidence = 'low'`는 `unresolved` 조건과 `review` 행이 된다.
   - 예산이 끝날 때까지 인용 대조에 걸린 조건은 빼지 않고 `unresolved`(못 찾음)로 남긴다. 조건이 조용히 빠지면 지원 가능으로 잘못 보이기 때문이다.
+  - `unresolved`로 바뀐 조건은 모델의 label·need를 그대로 쓰고(없으면 "지원 자격"·"확인 중"), 인용 대조에 걸린 것은 quote를 비운다. 판독 저신뢰 이미지를 인용한 조건은 quote와 원문을 남긴다. 열람 불가 파일은 공지당 조건 하나로 묶고 `review.note`에 파일 이름을 적는다. 남은 조건이 없으면 "지원 자격 확인 중"(못 찾음) 하나를 둔다. `review`는 `unresolved` 조건마다 한 행이다.
+  - 예산이 끝나도 category를 정하지 못했으면 아무것도 쓰지 않고 실패로 돌려준다(CLI는 종료 코드 1, 수집기는 로그).
   - 기회성 공지가 아니면 모델이 `{"skip": 이유}`를 내고 아무것도 쓰지 않는다. 수집기가 새 공지마다 부르기 때문이다.
-  - 다시 돌리면 그 공지의 카드, 할 일, 검토, `raw_source`를 바꾼다. 준비된 이미지 판독본은 남긴다. CLI는 `claude-prep` 카드를 `--force` 없이 덮어쓰지 않는다.
-- **할 일 날짜:** 6.5의 5번과 같은 규칙이다. 준비 기간 표는 코드 안의 dict다. 팀 표가 나오기 전까지는 임시 값이다(14절 4번).
+  - 다시 돌리면 그 공지의 카드, 할 일, 검토, `raw_source`를 바꾼다. 준비된 이미지 판독본은 남긴다. CLI는 `claude-prep` 카드를 `--force` 없이 덮어쓰지 않는다. 카드의 `linked_to`, `hidden`, `demo_new`는 그대로 두고, 지운 할 일의 `task_done`도 지운다.
+- **할 일 날짜:** 6.5의 5번과 같은 규칙이다. 준비 기간 표는 코드 안의 dict다(할 일 이름에 처음 나오는 낱말로 고른다. 신청·제출·접수·지원은 0일, 표에 없으면 1일). 팀 표가 나오기 전까지는 임시 값이다(14절 4번).
 
 ### 8.7 `collector` (2등급)
 
